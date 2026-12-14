@@ -548,12 +548,131 @@ export function lookupChord(rawName) {
   return null;
 }
 
+// ============================================================================
+// Diagramas Verificados para Afinações Alternativas
+// ============================================================================
+export const ALTERNATE_CHORD_LIBRARIES = {
+  'drop-d': {
+    'D': { category: 'major', label: 'Ré Maior (Drop D)', voicings: [{ name: 'Drop D aberto', frets: [0, 0, 0, 2, 3, 2], fingers: [0, 0, 0, 1, 3, 2] }] },
+    'Dm': { category: 'minor', label: 'Ré Menor (Drop D)', voicings: [{ name: 'Drop D aberto', frets: [0, 0, 0, 2, 3, 1], fingers: [0, 0, 0, 2, 3, 1] }] },
+    'G': { category: 'major', label: 'Sol Maior (Drop D)', voicings: [{ name: 'Drop D (6ª casa 5)', frets: [5, 5, 0, 0, 0, 3], fingers: [2, 3, 0, 0, 0, 1] }] },
+    'A': { category: 'major', label: 'Lá Maior (Drop D)', voicings: [{ name: 'Posição aberta (sem 6ª)', frets: [-1, 0, 2, 2, 2, 0], fingers: [0, 0, 1, 2, 3, 0] }] },
+    'Bm': { category: 'minor', label: 'Si Menor (Drop D)', voicings: [{ name: 'Pestana 2ª casa (sem 6ª)', frets: [-1, 2, 4, 4, 3, 2], fingers: [0, 1, 3, 4, 2, 1], baseFret: 2, barre: { fret: 2, from: 1, to: 5 } }] },
+    'C': { category: 'major', label: 'Dó Maior (Drop D)', voicings: [{ name: 'Posição aberta (sem 6ª)', frets: [-1, 3, 2, 0, 1, 0], fingers: [0, 3, 2, 0, 1, 0] }] },
+    'Em': { category: 'minor', label: 'Mi Menor (Drop D)', voicings: [{ name: 'Drop D', frets: [2, 2, 2, 0, 0, 0], fingers: [1, 2, 3, 0, 0, 0] }] },
+    'F': { category: 'major', label: 'Fá Maior (Drop D)', voicings: [{ name: 'Drop D', frets: [3, 3, 3, 2, 1, 1], fingers: [2, 3, 4, 2, 1, 1] }] },
+    'D5': { category: 'modern', label: 'Ré Power Chord (Drop D)', voicings: [{ name: 'Solto', frets: [0, 0, 0, -1, -1, -1], fingers: [0, 0, 0, 0, 0, 0] }] }
+  },
+  'dadgad': {
+    'D': { category: 'major', label: 'Ré (DADGAD)', voicings: [{ name: 'D5 / aberto', frets: [0, 0, 0, 2, 0, 0], fingers: [0, 0, 0, 1, 0, 0] }] },
+    'Dsus4': { category: 'modern', label: 'Ré Suspenso 4 (DADGAD)', voicings: [{ name: 'Cordas soltas', frets: [0, 0, 0, 0, 0, 0], fingers: [0, 0, 0, 0, 0, 0] }] },
+    'G': { category: 'major', label: 'Sol Maior (DADGAD)', voicings: [{ name: 'Aberto DADGAD', frets: [5, 5, 0, 0, 0, 0], fingers: [2, 3, 0, 0, 0, 0] }] },
+    'A': { category: 'major', label: 'Lá Maior (DADGAD)', voicings: [{ name: 'Aberto DADGAD', frets: [-1, 0, 2, 2, 0, 2], fingers: [0, 0, 1, 2, 0, 3] }] },
+    'Em7': { category: 'seventh', label: 'Mi Menor 7 (DADGAD)', voicings: [{ name: 'Aberto DADGAD', frets: [2, 2, 0, 0, 0, 2], fingers: [1, 2, 0, 0, 0, 3] }] },
+    'Bm7': { category: 'seventh', label: 'Si Menor 7 (DADGAD)', voicings: [{ name: 'Aberto DADGAD', frets: [-1, 2, 0, 2, 0, 0], fingers: [0, 1, 0, 2, 0, 0] }] }
+  },
+  'open-d': {
+    'D': { category: 'major', label: 'Ré Maior (Open D)', voicings: [{ name: 'Cordas soltas', frets: [0, 0, 0, 0, 0, 0], fingers: [0, 0, 0, 0, 0, 0] }] },
+    'G': { category: 'major', label: 'Sol Maior (Open D)', voicings: [{ name: 'Pestana 5ª casa', frets: [5, 5, 5, 5, 5, 5], fingers: [1, 1, 1, 1, 1, 1], baseFret: 5, barre: { fret: 5, from: 0, to: 5 } }] },
+    'A': { category: 'major', label: 'Lá Maior (Open D)', voicings: [{ name: 'Pestana 7ª casa', frets: [7, 7, 7, 7, 7, 7], fingers: [1, 1, 1, 1, 1, 1], baseFret: 7, barre: { fret: 7, from: 0, to: 5 } }] },
+    'Em': { category: 'minor', label: 'Mi Menor (Open D)', voicings: [{ name: 'Open D', frets: [2, 2, 2, 1, 2, 2], fingers: [2, 2, 2, 1, 2, 2] }] }
+  },
+  'open-g': {
+    'G': { category: 'major', label: 'Sol Maior (Open G)', voicings: [{ name: 'Cordas soltas', frets: [0, 0, 0, 0, 0, 0], fingers: [0, 0, 0, 0, 0, 0] }] },
+    'C': { category: 'major', label: 'Dó Maior (Open G)', voicings: [{ name: 'Pestana 5ª casa', frets: [5, 5, 5, 5, 5, 5], fingers: [1, 1, 1, 1, 1, 1], baseFret: 5, barre: { fret: 5, from: 0, to: 5 } }] },
+    'D': { category: 'major', label: 'Ré Maior (Open G)', voicings: [{ name: 'Pestana 7ª casa', frets: [7, 7, 7, 7, 7, 7], fingers: [1, 1, 1, 1, 1, 1], baseFret: 7, barre: { fret: 7, from: 0, to: 5 } }] },
+    'Am': { category: 'minor', label: 'Lá Menor (Open G)', voicings: [{ name: 'Open G', frets: [-1, 2, 2, 2, 1, 2], fingers: [0, 2, 3, 4, 1, 2] }] }
+  }
+};
+
+const TUNING_STRING_LABELS = {
+  'standard': ['E', 'A', 'D', 'G', 'B', 'e'],
+  'drop-d': ['D', 'A', 'D', 'G', 'B', 'e'],
+  'half-step-down': ['Eb', 'Ab', 'Db', 'Gb', 'Bb', 'eb'],
+  'full-step-down': ['D', 'G', 'C', 'F', 'A', 'd'],
+  'dadgad': ['D', 'A', 'D', 'G', 'A', 'd'],
+  'open-d': ['D', 'A', 'D', 'F#', 'A', 'd'],
+  'open-g': ['D', 'G', 'D', 'G', 'B', 'd']
+};
+
 /**
- * Retorna lista ordenada de todos os acordes do dicionário.
+ * Busca diagrama diferenciando afinação padrão de afinações alternativas.
+ * Nunca apresenta diagramas da afinação padrão como se fossem válidos para afinações alternativas.
  */
-export function getAllChords() {
+export function lookupChordForTuning(rawName, tuningId = 'standard', customNotes = null) {
+  if (!rawName) return null;
+  const { core: clean } = stripChordWrappers(rawName);
+  const stringLabels = tuningId === 'custom' && Array.isArray(customNotes) && customNotes.length === 6
+    ? customNotes.map((n) => String(n).replace(/-?\d$/, ''))
+    : (TUNING_STRING_LABELS[tuningId] || TUNING_STRING_LABELS.standard);
+
+  // Afinação padrão ou transpostas proporcionalmente (½ tom / 1 tom abaixo)
+  if (!tuningId || tuningId === 'standard') {
+    const found = lookupChord(clean);
+    if (!found) return null;
+    return { ...found, tuningId: 'standard', tuningCompatible: true, stringLabels };
+  }
+
+  if (tuningId === 'half-step-down' || tuningId === 'full-step-down') {
+    const found = lookupChord(clean);
+    if (!found) return null;
+    return {
+      ...found,
+      tuningId,
+      tuningCompatible: true,
+      transposedTuningNote: tuningId === 'half-step-down'
+        ? 'Mesma fôrma da afinação padrão (soa ½ tom abaixo).'
+        : 'Mesma fôrma da afinação padrão (soa 1 tom abaixo).',
+      stringLabels
+    };
+  }
+
+  // Afinações alternativas com catálogo próprio verificado
+  const altLib = ALTERNATE_CHORD_LIBRARIES[tuningId];
+  if (altLib && altLib[clean]) {
+    return {
+      name: clean,
+      matchedName: clean,
+      approximate: false,
+      tuningId,
+      tuningCompatible: true,
+      stringLabels,
+      ...altLib[clean]
+    };
+  }
+
+  // Sem diagrama verificado para esta afinação alternativa -> NÃO apresentar fôrma padrão como válida
+  return {
+    name: clean,
+    matchedName: null,
+    approximate: false,
+    tuningId,
+    tuningCompatible: false,
+    stringLabels,
+    label: `Diagrama específico não cadastrado para ${tuningId}`,
+    voicings: [],
+    standardReference: lookupChord(clean)
+  };
+}
+
+/**
+ * Retorna lista ordenada de todos os acordes do dicionário (padrão ou alternativo).
+ */
+export function getAllChords(tuningId = 'standard') {
+  if (tuningId && ALTERNATE_CHORD_LIBRARIES[tuningId]) {
+    return Object.entries(ALTERNATE_CHORD_LIBRARIES[tuningId]).map(([name, info]) => ({
+      name,
+      tuningId,
+      tuningCompatible: true,
+      stringLabels: TUNING_STRING_LABELS[tuningId],
+      ...info
+    }));
+  }
   return Object.entries(CHORD_LIBRARY).map(([name, info]) => ({
     name,
+    tuningId: tuningId || 'standard',
+    tuningCompatible: true,
+    stringLabels: TUNING_STRING_LABELS[tuningId] || TUNING_STRING_LABELS.standard,
     ...info
   }));
 }
@@ -561,7 +680,7 @@ export function getAllChords() {
 /**
  * Renderiza o diagrama SVG minimalista (Preto, Branco e Vermelho) de um voicing.
  */
-export function renderChordSVG(voicing, { large = false } = {}) {
+export function renderChordSVG(voicing, { large = false, stringLabels = null } = {}) {
   const frets = voicing.frets || [-1, -1, -1, -1, -1, -1];
   const fingers = voicing.fingers || [0, 0, 0, 0, 0, 0];
   const positiveFrets = frets.filter((f) => f > 0);
@@ -580,7 +699,7 @@ export function renderChordSVG(voicing, { large = false } = {}) {
   const gridH = 118;
   const stringGap = gridW / 5;
   const fretGap = gridH / numFrets;
-  const stringNames = ['E', 'A', 'D', 'G', 'B', 'e'];
+  const stringNames = Array.isArray(stringLabels) && stringLabels.length === 6 ? stringLabels : ['E', 'A', 'D', 'G', 'B', 'e'];
 
   const parts = [];
   parts.push(`<svg class="${large ? 'chord-svg-lg' : 'chord-svg'}" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Diagrama de acorde">`);
@@ -604,7 +723,6 @@ export function renderChordSVG(voicing, { large = false } = {}) {
     const x = left + s * stringGap;
     const strokeW = (2.1 - s * 0.22).toFixed(2);
     parts.push(`<line x1="${x}" y1="${top}" x2="${x}" y2="${top + gridH}" stroke="currentColor" stroke-width="${strokeW}" opacity="0.34"/>`);
-    // Nomes das cordas embaixo
     parts.push(`<text x="${x}" y="${top + gridH + 18}" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="600" fill="var(--text-muted)">${stringNames[s]}</text>`);
   }
 
@@ -625,11 +743,9 @@ export function renderChordSVG(voicing, { large = false } = {}) {
     const fret = frets[s];
 
     if (fret === -1) {
-      // Corda abafada (X)
       const cy = top - 14;
       parts.push(`<path d="M${x - 4} ${cy - 4} L${x + 4} ${cy + 4} M${x + 4} ${cy - 4} L${x - 4} ${cy + 4}" stroke="var(--text-muted)" stroke-width="1.8" stroke-linecap="round"/>`);
     } else if (fret === 0) {
-      // Corda solta (O)
       const cy = top - 14;
       parts.push(`<circle cx="${x}" cy="${cy}" r="4.5" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.8"/>`);
     } else {
