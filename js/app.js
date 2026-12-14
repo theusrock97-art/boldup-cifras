@@ -1,5 +1,6 @@
 /**
- * BoldUp Cifras V0.1.0 — Aplicação Principal (Mobile-First Offline PWA)
+ * BoldUp Cifras V0.2.0 — Aplicação Principal (Mobile-First Offline PWA)
+ * Evolução incremental, retrocompatível e modular sobre V0.1.0.
  */
 
 import {
@@ -9,38 +10,84 @@ import {
   isChordLine,
   isChordToken,
   isSectionLine,
-  transposeKey,
+  isTabLine,
+  parseSectionWithChordsLine,
   transposeContent,
+  computeCapoState,
   getSemitoneDiff,
   extractUniqueChords,
   detectKeyFromContent,
   isChordProFormat,
   parseChordPro,
-  parsePlainTextCifra,
-  toChordPro,
+  smartImportCifra,
+  findDuplicateSongs,
+  keysAreEquivalent,
+  transformContentForViewMode,
   stripChordWrappers
 } from './music.js';
 
 import {
-  CHORD_CATEGORIES,
-  getAllChords,
-  lookupChord,
+  lookupChordForTuning,
   renderChordSVG
 } from './chords.js';
 
 import {
   APP_VERSION,
+  SCHEMA_VERSION,
   DEFAULT_SETTINGS,
   loadAppData,
   saveAppData,
+  normalizeSong,
+  moveSongToTrash,
+  restoreSongFromTrash,
+  permanentlyDeleteFromTrash,
+  emptyTrash,
+  recordSongHistory,
+  clearSongHistory,
+  formatBackupFilename,
   buildBackupPayload,
   parseBackupJSON,
   mergeBackupData,
   generateId
 } from './storage.js';
 
+import {
+  TUNING_PRESETS,
+  getTuningPreset,
+  ChromaticTuner,
+  TapTempoTracker,
+  PrecisionMetronome
+} from './audio.js';
+
+import {
+  cycleRhythmStep,
+  defaultBeatsForTimeSignature,
+  defaultStepCountForTimeSignature,
+  renderRhythmStripHTML
+} from './rhythms.js';
+
+import {
+  DEFAULT_PDF_OPTIONS,
+  sanitizeFilename,
+  sanitizeExternalUrl,
+  buildBoldUpPdfHtml,
+  triggerLocalPdfPrint,
+  buildPlainTextShare,
+  buildChordProShare,
+  downloadTextFile,
+  shareContent
+} from './export.js';
+
+import { renderToolsView, renderMetronomePanel } from './tools-ui.js';
 import { INITIAL_SONGS, INITIAL_REPERTOIRES } from './seed.js';
 import { ICONS } from './icons.js';
+
+// ============================================================================
+// Instâncias Locais de Áudio (Afinador e Metrônomo)
+// ============================================================================
+const tuner = new ChromaticTuner();
+const metronome = new PrecisionMetronome();
+const tapTempo = new TapTempoTracker();
 
 // ============================================================================
 // Estado da Aplicação
@@ -48,29 +95,58 @@ import { ICONS } from './icons.js';
 const state = {
   data: {
     version: APP_VERSION,
+    schemaVersion: SCHEMA_VERSION,
     songs: [],
     repertoires: [],
+    trash: [],
+    history: [],
+    rhythms: [],
     settings: { ...DEFAULT_SETTINGS }
   },
   // Navegação
-  activeTab: 'songs', // 'songs' | 'repertoires' | 'chords' | 'settings'
+  activeTab: 'songs', // 'songs' | 'repertoires' | 'tools' | 'settings'
+  activeTool: 'tuner', // 'tuner' | 'metronome' | 'chords' | 'scales' | 'fields' | 'rhythms'
   activeSongId: null,
-  activeSetlistId: null, // quando aberta a partir de um repertório
+  activeSetlistId: null,
 
   // Filtros Biblioteca
   songSearch: '',
-  songFilter: 'all', // 'all' | 'favorites' | genre:<name>
+  songFilter: 'all', // 'all' | 'favorites' | 'recent' | genre:<name>
   songSort: 'title', // 'title' | 'artist' | 'recent' | 'key'
+  keyFilterOpen: false,
+  keyFilterValue: '', // '' ou ex: 'G', 'Am'
+  keyFilterQuality: 'all', // 'all' | 'major' | 'minor'
+  keyFilterSource: 'preferred', // 'preferred' | 'original'
 
-  // Filtros Acordes
+  // Filtros Ferramentas
   chordSearch: '',
   chordCategory: 'all',
+  chordTuning: 'standard',
+  theoryRoot: 'C',
+  theoryScaleId: 'major',
+  theoryFieldId: 'major-field',
+
+  // Estado Afinador & Metrônomo
+  tunerRunning: false,
+  tunerMode: 'guitar',
+  tunerTuning: 'standard',
+  tunerCustomNotes: ['E2', 'A2', 'D3', 'G3', 'B3', 'E4'],
+  tunerLockedString: null,
+  tunerReading: null,
+  tunerError: '',
+
+  metroPlaying: false,
+  metroBpm: 90,
+  metroTimeSig: '4/4',
+  metroSubdivision: 1,
+  metroCurrentBeat: 0,
 
   // Repertórios expandidos
   expandedRepIds: new Set(),
 
   // Visualizador da Música
-  transposeSteps: 0,
+  soundingOffset: 0,
+  activeViewMode: 'full', // 'full' | 'chords' | 'lyrics'
   stageMode: false,
   stageDockVisible: true,
   isScrolling: false,
@@ -79,9 +155,14 @@ const state = {
   scrollCarry: 0,
   wakeLock: null,
 
+  // Estado de modais / edição (para bloquear auto-reload durante edição)
+  isEditingSong: false,
+
   // PWA & Conectividade
   deferredInstallPrompt: null,
   swRegistered: false,
+  swWaitingWorker: null,
+  updateAvailable: false,
   isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true
 };
 
@@ -101,6 +182,21 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+function formatDateTimePT(iso) {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  } catch {
+    return String(iso);
+  }
+}
+
 function showToast(message) {
   const toast = document.createElement('div');
   toast.className = 'toast';
@@ -110,17 +206,32 @@ function showToast(message) {
     toast.style.opacity = '0';
     toast.style.transition = 'opacity 0.2s ease';
     setTimeout(() => toast.remove(), 220);
-  }, 2600);
+  }, 2800);
 }
 
 function applyThemeAndPrefs() {
-  const { theme, fontSize } = state.data.settings;
-  document.documentElement.setAttribute('data-theme', theme);
-  document.body.setAttribute('data-theme', theme);
-  document.documentElement.style.setProperty('--chord-font-size', `${fontSize}px`);
+  const s = state.data.settings;
+  document.documentElement.setAttribute('data-theme', s.theme);
+  document.body.setAttribute('data-theme', s.theme);
+  document.documentElement.style.setProperty('--chord-font-size', `${s.fontSize}px`);
+  document.documentElement.style.setProperty('--sheet-line-height', String(s.lineHeight || 1.52));
+  document.documentElement.style.setProperty('--section-spacing', `${s.sectionSpacing ?? 16}px`);
+
+  if (s.chordColor) {
+    document.documentElement.style.setProperty('--user-chord-color', s.chordColor);
+  } else {
+    document.documentElement.style.removeProperty('--user-chord-color');
+  }
+
+  if (s.lyricColor) {
+    document.documentElement.style.setProperty('--user-lyric-color', s.lyricColor);
+  } else {
+    document.documentElement.style.removeProperty('--user-lyric-color');
+  }
+
   const metaTheme = document.getElementById('meta-theme-color');
   if (metaTheme) {
-    metaTheme.setAttribute('content', theme === 'light' ? '#F6F6F7' : '#09090B');
+    metaTheme.setAttribute('content', s.theme === 'light' ? '#F6F6F7' : '#09090B');
   }
 }
 
@@ -136,6 +247,17 @@ function getRepertoireById(id) {
   return state.data.repertoires.find((r) => r.id === id) || null;
 }
 
+function getRhythmById(id) {
+  return (state.data.rhythms || []).find((r) => r.id === id) || null;
+}
+
+function getEffectiveScrollSpeed(song) {
+  if (song && song.scrollSpeed !== null && song.scrollSpeed !== undefined) {
+    return song.scrollSpeed;
+  }
+  return state.data.settings.scrollSpeed;
+}
+
 function getUniqueGenres() {
   const set = new Set();
   for (const s of state.data.songs) {
@@ -145,7 +267,159 @@ function getUniqueGenres() {
 }
 
 // ============================================================================
-// Rolagem Automática & Wake Lock (Tela sempre acesa no palco)
+// Ciclo de Vida do Afinador e Metrônomo (Segurança de Microfone e Áudio)
+// ============================================================================
+function stopTunerSafely() {
+  if (state.tunerRunning || tuner.running) {
+    tuner.stop();
+    state.tunerRunning = false;
+    state.tunerReading = null;
+  }
+}
+
+function stopMetronomeSafely() {
+  if (state.metroPlaying || metronome.isPlaying) {
+    metronome.stop();
+    state.metroPlaying = false;
+    state.metroCurrentBeat = 0;
+  }
+}
+
+function updateTunerLiveDOM(reading) {
+  const displayEl = document.getElementById('tuner-display');
+  const noteEl = document.getElementById('tuner-note');
+  const freqEl = document.getElementById('tuner-freq');
+  const needleEl = document.getElementById('tuner-needle');
+  const statusEl = document.getElementById('tuner-status');
+  if (!displayEl || !noteEl || !freqEl || !needleEl || !statusEl) return;
+
+  let displayNote = '—';
+  let displayFreq = 'Aguardando sinal';
+  let cents = 0;
+  let statusText = 'Toque uma corda próxima ao microfone';
+  let cls = 'is-idle';
+
+  if (reading && reading.signal && reading.pitch) {
+    if (state.tunerMode === 'guitar' && reading.guitarMatch) {
+      displayNote = reading.guitarMatch.string.note;
+      displayFreq = `${reading.frequency.toFixed(1)} Hz (alvo ${reading.guitarMatch.string.frequency.toFixed(1)} Hz)`;
+      cents = reading.guitarMatch.cents;
+      if (reading.guitarMatch.status === 'in-tune') {
+        statusText = 'Afinada';
+        cls = 'is-tuned';
+      } else if (reading.guitarMatch.status === 'low') {
+        statusText = `Baixa (${reading.guitarMatch.rawCents} cents) — aperte a tarraxa`;
+        cls = 'is-low';
+      } else {
+        statusText = `Alta (+${reading.guitarMatch.rawCents} cents) — solte a tarraxa`;
+        cls = 'is-high';
+      }
+    } else {
+      displayNote = reading.pitch.fullNote;
+      displayFreq = `${reading.pitch.frequency.toFixed(1)} Hz`;
+      cents = Math.max(-50, Math.min(50, reading.pitch.cents));
+      if (reading.pitch.status === 'in-tune') {
+        statusText = 'Nota afinada';
+        cls = 'is-tuned';
+      } else if (reading.pitch.status === 'low') {
+        statusText = `Baixa (${reading.pitch.cents} cents)`;
+        cls = 'is-low';
+      } else {
+        statusText = `Alta (+${reading.pitch.cents} cents)`;
+        cls = 'is-high';
+      }
+    }
+  }
+
+  const pct = 50 + (cents / 50) * 46;
+  displayEl.className = `tuner-display ${cls}`;
+  noteEl.textContent = displayNote;
+  freqEl.textContent = displayFreq;
+  needleEl.className = `tuner-meter-needle ${cls}`;
+  needleEl.style.left = `${pct.toFixed(1)}%`;
+  statusEl.className = `tuner-status ${cls}`;
+  statusEl.textContent = statusText;
+}
+
+function updateMetronomePulseDOM(beatInfo) {
+  state.metroCurrentBeat = beatInfo.beat;
+  document.querySelectorAll('[data-metro-beat]').forEach((el) => {
+    const b = Number(el.dataset.metroBeat);
+    el.classList.toggle('is-active', b === beatInfo.beat && beatInfo.isMainBeat);
+  });
+}
+
+async function toggleTuner() {
+  if (state.tunerRunning) {
+    stopTunerSafely();
+    render();
+    showToast('Microfone liberado');
+    return;
+  }
+
+  state.tunerError = '';
+  tuner.configure({
+    a4Ref: state.data.settings.tunerA4 || 440,
+    mode: state.tunerMode,
+    tuningId: state.tunerTuning,
+    customNotes: state.tunerCustomNotes,
+    lockedStringIndex: state.tunerLockedString
+  });
+
+  const ok = await tuner.start({
+    onReading: (reading) => {
+      state.tunerReading = reading;
+      updateTunerLiveDOM(reading);
+    },
+    onError: (msg) => {
+      state.tunerRunning = false;
+      state.tunerError = msg;
+      render();
+    }
+  });
+
+  if (ok) {
+    state.tunerRunning = true;
+    render();
+  }
+}
+
+async function toggleMetronome() {
+  if (state.metroPlaying) {
+    stopMetronomeSafely();
+    updateMetronomeToggleButtons();
+    return;
+  }
+
+  metronome.configure({
+    bpm: state.metroBpm,
+    timeSignature: state.metroTimeSig,
+    subdivision: state.metroSubdivision,
+    accentFirst: state.data.settings.metronomeAccent !== false,
+    volume: state.data.settings.metronomeVolume ?? 0.7,
+    silent: Boolean(state.data.settings.metronomeSilent)
+  });
+
+  await metronome.start((beatInfo) => {
+    updateMetronomePulseDOM(beatInfo);
+  });
+  state.metroPlaying = true;
+  updateMetronomeToggleButtons();
+}
+
+function updateMetronomeToggleButtons() {
+  const btn = document.getElementById('btn-metro-toggle');
+  if (btn) {
+    btn.className = `btn ${state.metroPlaying ? 'btn-danger' : 'btn-primary'}`;
+    btn.innerHTML = `${state.metroPlaying ? ICONS.pause : ICONS.play} ${state.metroPlaying ? 'Parar' : 'Iniciar'}`;
+  }
+  if (!state.metroPlaying) {
+    document.querySelectorAll('[data-metro-beat]').forEach((el) => el.classList.remove('is-active'));
+  }
+}
+
+// ============================================================================
+// Rolagem Automática & Wake Lock
 // ============================================================================
 function stopAutoScroll() {
   state.isScrolling = false;
@@ -167,14 +441,13 @@ function startAutoScroll() {
 
   const step = (ts) => {
     if (!state.isScrolling) return;
-    if (!state.scrollLastTs) {
-      state.scrollLastTs = ts;
-    }
+    if (!state.scrollLastTs) state.scrollLastTs = ts;
     const dt = Math.min(100, ts - state.scrollLastTs) / 1000;
     state.scrollLastTs = ts;
 
-    // Velocidade suave: speed 1.0 = ~26 px/seg, speed 5.0 = ~130 px/seg
-    const pxPerSec = state.data.settings.scrollSpeed * 26;
+    const song = getSongById(state.activeSongId);
+    const speed = getEffectiveScrollSpeed(song);
+    const pxPerSec = speed * 26;
     state.scrollCarry += pxPerSec * dt;
 
     if (state.scrollCarry >= 1) {
@@ -196,16 +469,12 @@ function startAutoScroll() {
 }
 
 function toggleAutoScroll() {
-  if (state.isScrolling) {
-    stopAutoScroll();
-  } else {
-    startAutoScroll();
-  }
+  if (state.isScrolling) stopAutoScroll();
+  else startAutoScroll();
 }
 
 function updateScrollPlayButtons() {
-  const btns = document.querySelectorAll('[data-action="toggle-scroll"]');
-  btns.forEach((btn) => {
+  document.querySelectorAll('[data-action="toggle-scroll"]').forEach((btn) => {
     btn.innerHTML = state.isScrolling ? ICONS.pause : ICONS.play;
     btn.classList.toggle('is-accent', state.isScrolling);
     btn.setAttribute('aria-label', state.isScrolling ? 'Pausar rolagem' : 'Iniciar rolagem automática');
@@ -216,12 +485,10 @@ async function requestWakeLock() {
   try {
     if ('wakeLock' in navigator && !state.wakeLock) {
       state.wakeLock = await navigator.wakeLock.request('screen');
-      state.wakeLock.addEventListener('release', () => {
-        state.wakeLock = null;
-      });
+      state.wakeLock.addEventListener('release', () => { state.wakeLock = null; });
     }
   } catch {
-    // Dispositivo ou navegador não suporta Wake Lock
+    // Dispositivo sem suporte a Wake Lock
   }
 }
 
@@ -237,10 +504,25 @@ async function releaseWakeLock() {
 }
 
 // ============================================================================
-// Renderização da Cifra (Linhas + Acordes Clicáveis)
+// Renderização da Cifra (Acordes, Intro inline, Tablaturas, Modos de Visão)
 // ============================================================================
-function renderChordSheetHTML(content) {
-  const lines = String(content || '').split(/\r?\n/);
+function renderChordTokensHTML(chordSegment) {
+  const parts = String(chordSegment || '').split(/(\s+)/);
+  return parts
+    .map((part) => {
+      if (!part || /^\s+$/.test(part)) return escapeHtml(part);
+      if (isChordToken(part)) {
+        const { core: clean } = stripChordWrappers(part);
+        return `<span class="inline-chord" data-chord="${escapeHtml(clean)}" role="button" tabindex="0" title="Ver diagrama de ${escapeHtml(clean)}">${escapeHtml(part)}</span>`;
+      }
+      return escapeHtml(part);
+    })
+    .join('');
+}
+
+function renderChordSheetHTML(content, viewMode = 'full') {
+  const visibleContent = transformContentForViewMode(content, viewMode, { includeTabs: true });
+  const lines = String(visibleContent || '').split(/\r?\n/);
   const out = [];
 
   for (const line of lines) {
@@ -249,25 +531,27 @@ function renderChordSheetHTML(content) {
       continue;
     }
 
+    if (isTabLine(line)) {
+      out.push(`<div class="sheet-line sheet-line-tab">${escapeHtml(line)}</div>`);
+      continue;
+    }
+
+    const mixed = parseSectionWithChordsLine(line);
+    if (mixed) {
+      out.push(
+        `<div class="sheet-line sheet-line-mixed"><span class="sheet-line-section">${escapeHtml(mixed.label)}</span><span class="mixed-chords-inline">${renderChordTokensHTML(mixed.chordsPart.trim())}</span></div>`
+      );
+      continue;
+    }
+
     if (isSectionLine(line)) {
       const cleanSection = line.trim().replace(/^\[|\]$/g, '').replace(/:$/, '');
-      out.push(`<div class="sheet-line"><span class="sheet-line-section">${escapeHtml(cleanSection)}</span></div>`);
+      out.push(`<div class="sheet-line sheet-line-section-wrap"><span class="sheet-line-section">${escapeHtml(cleanSection)}</span></div>`);
       continue;
     }
 
     if (isChordLine(line)) {
-      const parts = line.split(/(\s+)/);
-      const htmlLine = parts
-        .map((part) => {
-          if (!part || /^\s+$/.test(part)) return escapeHtml(part);
-          if (isChordToken(part)) {
-            const { core: clean } = stripChordWrappers(part);
-            return `<span class="inline-chord" data-chord="${escapeHtml(clean)}" role="button" tabindex="0" title="Ver diagrama de ${escapeHtml(clean)}">${escapeHtml(part)}</span>`;
-          }
-          return escapeHtml(part);
-        })
-        .join('');
-      out.push(`<div class="sheet-line sheet-line-chord">${htmlLine}</div>`);
+      out.push(`<div class="sheet-line sheet-line-chord">${renderChordTokensHTML(line)}</div>`);
       continue;
     }
 
@@ -278,23 +562,34 @@ function renderChordSheetHTML(content) {
 }
 
 // ============================================================================
-// Navegação & Views
+// Navegação de Músicas & Modo Apresentação
 // ============================================================================
-function openSong(songId, setlistId = null) {
+async function openSong(songId, setlistId = null) {
+  const song = getSongById(songId);
+  if (!song) return;
+
   stopAutoScroll();
+  stopTunerSafely();
   state.activeSongId = songId;
   state.activeSetlistId = setlistId;
-  state.transposeSteps = 0;
+  state.activeViewMode = song.viewMode || 'full';
+  state.soundingOffset = song.preferredKey ? getSemitoneDiff(song.key || 'C', song.preferredKey) : 0;
   state.stageMode = false;
   state.stageDockVisible = true;
   document.body.classList.remove('stage-mode');
   releaseWakeLock();
+
+  // Registra histórico local de execução
+  state.data = recordSongHistory(state.data, song);
+  await persist();
+
   render();
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
 function closeSong() {
   stopAutoScroll();
+  stopMetronomeSafely();
   state.activeSongId = null;
   state.activeSetlistId = null;
   state.stageMode = false;
@@ -319,10 +614,20 @@ function exitStageMode() {
   render();
 }
 
+// ============================================================================
+// Biblioteca de Músicas (Busca + Filtros de Tonalidade + Histórico Recente)
+// ============================================================================
 function getFilteredSongs() {
   const q = state.songSearch.trim().toLowerCase();
-  let list = [...state.data.songs];
 
+  // Modo Recentes (Histórico)
+  if (state.songFilter === 'recent') {
+    const historyIds = (state.data.history || []).map((h) => h.songId);
+    const list = historyIds.map((id) => getSongById(id)).filter(Boolean);
+    return list.filter((s) => matchesSearchAndKeyFilters(s, q));
+  }
+
+  let list = [...state.data.songs];
   if (state.songFilter === 'favorites') {
     list = list.filter((s) => s.favorite);
   } else if (state.songFilter.startsWith('genre:')) {
@@ -330,14 +635,7 @@ function getFilteredSongs() {
     list = list.filter((s) => (s.genre || '').trim() === genre);
   }
 
-  if (q) {
-    list = list.filter(
-      (s) =>
-        (s.title || '').toLowerCase().includes(q) ||
-        (s.artist || '').toLowerCase().includes(q) ||
-        (s.genre || '').toLowerCase().includes(q)
-    );
-  }
+  list = list.filter((s) => matchesSearchAndKeyFilters(s, q));
 
   list.sort((a, b) => {
     if (state.songSort === 'artist') {
@@ -347,7 +645,9 @@ function getFilteredSongs() {
       return new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0);
     }
     if (state.songSort === 'key') {
-      return (a.key || '').localeCompare(b.key || '', 'pt-BR');
+      const ka = a.preferredKey || a.key || '';
+      const kb = b.preferredKey || b.key || '';
+      return ka.localeCompare(kb, 'pt-BR');
     }
     return (a.title || '').localeCompare(b.title || '', 'pt-BR');
   });
@@ -355,16 +655,46 @@ function getFilteredSongs() {
   return list;
 }
 
+function matchesSearchAndKeyFilters(song, q) {
+  if (q) {
+    const hay = `${song.title || ''} ${song.artist || ''} ${song.composer || ''} ${song.genre || ''}`.toLowerCase();
+    if (!hay.includes(q)) return false;
+  }
+
+  const targetKey = state.keyFilterSource === 'original'
+    ? (song.key || 'C')
+    : (song.preferredKey || song.key || 'C');
+
+  const isMinor = targetKey.endsWith('m');
+  if (state.keyFilterQuality === 'major' && isMinor) return false;
+  if (state.keyFilterQuality === 'minor' && !isMinor) return false;
+
+  if (state.keyFilterValue && !keysAreEquivalent(targetKey, state.keyFilterValue)) {
+    return false;
+  }
+
+  return true;
+}
+
 function renderSongsListMarkup() {
   const songs = getFilteredSongs();
 
   if (!songs.length) {
-    const hasFilter = state.songSearch.trim() || state.songFilter !== 'all';
+    const hasFilter = state.songSearch.trim() || state.songFilter !== 'all' || state.keyFilterValue || state.keyFilterQuality !== 'all';
+    if (state.songFilter === 'recent' && !(state.data.history || []).length) {
+      return `
+        <div class="empty-state">
+          <div class="empty-icon">${ICONS.history}</div>
+          <h3>Nenhuma música tocada recentemente</h3>
+          <p>Ao abrir uma cifra, ela aparecerá aqui automaticamente para acesso rápido.</p>
+        </div>
+      `;
+    }
     return `
       <div class="empty-state">
         <div class="empty-icon">${ICONS.music}</div>
         <h3>${hasFilter ? 'Nenhuma música encontrada' : 'Sua biblioteca está vazia'}</h3>
-        <p>${hasFilter ? 'Tente outro termo de busca ou limpe os filtros selecionados.' : 'Cadastre sua primeira cifra ou importe no formato Texto ou ChordPro.'}</p>
+        <p>${hasFilter ? 'Tente outro termo de busca ou limpe os filtros de gênero e tonalidade.' : 'Cadastre sua primeira cifra ou importe no formato Texto ou ChordPro.'}</p>
         ${hasFilter
           ? `<button class="btn btn-secondary btn-sm" data-action="clear-song-filters">Limpar filtros</button>`
           : `<button class="btn btn-primary btn-sm" data-action="open-new-song">${ICONS.plus} Adicionar cifra</button>`
@@ -373,31 +703,44 @@ function renderSongsListMarkup() {
     `;
   }
 
+  const historyMap = new Map((state.data.history || []).map((h) => [h.songId, h.playedAt]));
+
   return `
     <div class="song-list">
-      ${songs.map((song) => `
-        <article class="song-card" data-action="open-song" data-id="${escapeHtml(song.id)}" role="button" tabindex="0">
-          <div class="song-key-badge" aria-label="Tom ${escapeHtml(song.key || 'C')}">${escapeHtml(song.key || 'C')}</div>
-          <div class="song-card-body">
-            <h2 class="song-card-title">${escapeHtml(song.title)}</h2>
-            <div class="song-card-meta">
-              <span class="song-card-artist">${escapeHtml(song.artist || 'Artista desconhecido')}</span>
-              ${song.genre ? `<span class="meta-dot">•</span><span class="genre-tag">${escapeHtml(song.genre)}</span>` : ''}
+      ${songs.map((song) => {
+        const displayKey = song.preferredKey || song.key || 'C';
+        const playedAt = historyMap.get(song.id);
+        return `
+          <article class="song-card" data-action="open-song" data-id="${escapeHtml(song.id)}" role="button" tabindex="0">
+            <div class="song-key-badge" aria-label="Tom ${escapeHtml(displayKey)}">${escapeHtml(displayKey)}</div>
+            <div class="song-card-body">
+              <h2 class="song-card-title">${escapeHtml(song.title)}</h2>
+              <div class="song-card-meta">
+                <span class="song-card-artist">${escapeHtml(song.artist || 'Artista desconhecido')}</span>
+                ${song.genre ? `<span class="meta-dot">•</span><span class="genre-tag">${escapeHtml(song.genre)}</span>` : ''}
+              </div>
+              ${(song.capo > 0 || song.bpm || song.preferredKey || (state.songFilter === 'recent' && playedAt)) ? `
+                <div class="song-badges-inline">
+                  ${song.preferredKey && song.preferredKey !== song.key ? `<span class="mini-badge is-accent">Orig. ${escapeHtml(song.key)}</span>` : ''}
+                  ${song.capo > 0 ? `<span class="mini-badge">Capo ${song.capo}ª</span>` : ''}
+                  ${song.bpm ? `<span class="mini-badge">${song.bpm} BPM</span>` : ''}
+                  ${state.songFilter === 'recent' && playedAt ? `<span class="mini-badge">${escapeHtml(formatDateTimePT(playedAt))}</span>` : ''}
+                </div>
+              ` : ''}
             </div>
-          </div>
-          <div class="song-card-actions">
-            <button
-              class="fav-btn ${song.favorite ? 'is-fav' : ''}"
-              data-action="toggle-favorite"
-              data-id="${escapeHtml(song.id)}"
-              aria-label="${song.favorite ? 'Remover dos favoritos' : 'Marcar como favorita'}"
-              title="${song.favorite ? 'Favorita' : 'Favoritar'}"
-            >
-              ${song.favorite ? ICONS.heartFill : ICONS.heart}
-            </button>
-          </div>
-        </article>
-      `).join('')}
+            <div class="song-card-actions">
+              <button
+                class="fav-btn ${song.favorite ? 'is-fav' : ''}"
+                data-action="toggle-favorite"
+                data-id="${escapeHtml(song.id)}"
+                aria-label="${song.favorite ? 'Remover dos favoritos' : 'Marcar como favorita'}"
+              >
+                ${song.favorite ? ICONS.heartFill : ICONS.heart}
+              </button>
+            </div>
+          </article>
+        `;
+      }).join('')}
     </div>
   `;
 }
@@ -405,7 +748,14 @@ function renderSongsListMarkup() {
 function renderLibraryView() {
   const genres = getUniqueGenres();
   const favCount = state.data.songs.filter((s) => s.favorite).length;
+  const recentCount = (state.data.history || []).filter((h) => Boolean(getSongById(h.songId))).length;
   const totalFiltered = getFilteredSongs().length;
+  const hasKeyFilter = Boolean(state.keyFilterValue || state.keyFilterQuality !== 'all');
+  const keyOptions = state.keyFilterQuality === 'minor'
+    ? KEY_PICKER_MINOR
+    : state.keyFilterQuality === 'major'
+      ? KEY_PICKER_MAJOR
+      : [...KEY_PICKER_MAJOR, ...KEY_PICKER_MINOR];
 
   return `
     <section aria-label="Biblioteca de músicas">
@@ -415,7 +765,7 @@ function renderLibraryView() {
           id="song-search-input"
           class="search-input"
           type="search"
-          placeholder="Buscar por música ou artista..."
+          placeholder="Buscar por música, artista ou compositor..."
           value="${escapeHtml(state.songSearch)}"
           autocomplete="off"
         />
@@ -429,6 +779,12 @@ function renderLibraryView() {
         <button class="chip ${state.songFilter === 'favorites' ? 'is-active' : ''}" data-song-filter="favorites">
           Favoritas (${favCount})
         </button>
+        <button class="chip ${state.songFilter === 'recent' ? 'is-active' : ''}" data-song-filter="recent">
+          Recentes (${recentCount})
+        </button>
+        <button class="chip ${state.keyFilterOpen || hasKeyFilter ? 'is-active' : ''}" id="btn-toggle-key-filter" data-action="toggle-key-filter">
+          Tom${state.keyFilterValue ? `: ${escapeHtml(state.keyFilterValue)}` : state.keyFilterQuality !== 'all' ? ` (${state.keyFilterQuality === 'major' ? 'Maiores' : 'Menores'})` : ''}
+        </button>
         ${genres.map((g) => `
           <button class="chip ${state.songFilter === `genre:${g}` ? 'is-active' : ''}" data-song-filter="genre:${escapeHtml(g)}">
             ${escapeHtml(g)}
@@ -436,14 +792,41 @@ function renderLibraryView() {
         `).join('')}
       </div>
 
+      ${state.keyFilterOpen ? `
+        <div class="key-filter-panel" aria-label="Filtros por tonalidade">
+          <div class="key-filter-head">
+            <div class="segmented">
+              <button class="${state.keyFilterQuality === 'all' ? 'is-active' : ''}" data-key-quality="all">Todos</button>
+              <button class="${state.keyFilterQuality === 'major' ? 'is-active' : ''}" data-key-quality="major">Maiores</button>
+              <button class="${state.keyFilterQuality === 'minor' ? 'is-active' : ''}" data-key-quality="minor">Menores</button>
+            </div>
+            <div class="segmented">
+              <button class="${state.keyFilterSource === 'preferred' ? 'is-active' : ''}" data-key-source="preferred">Tom preferido</button>
+              <button class="${state.keyFilterSource === 'original' ? 'is-active' : ''}" data-key-source="original">Tom original</button>
+            </div>
+          </div>
+          <div class="key-filter-pills">
+            <button class="key-pill ${!state.keyFilterValue ? 'is-active' : ''}" data-key-filter="">Qualquer</button>
+            ${keyOptions.map((k) => `
+              <button class="key-pill ${keysAreEquivalent(state.keyFilterValue, k) ? 'is-active' : ''}" data-key-filter="${escapeHtml(k)}">${escapeHtml(k)}</button>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+
       <div class="section-meta">
         <span class="section-label" id="songs-count-label">${totalFiltered} ${totalFiltered === 1 ? 'música' : 'músicas'}</span>
-        <select id="song-sort-select" class="sort-select" aria-label="Ordenar músicas">
-          <option value="title" ${state.songSort === 'title' ? 'selected' : ''}>Ordenar: Título A-Z</option>
-          <option value="artist" ${state.songSort === 'artist' ? 'selected' : ''}>Ordenar: Artista</option>
-          <option value="key" ${state.songSort === 'key' ? 'selected' : ''}>Ordenar: Tom</option>
-          <option value="recent" ${state.songSort === 'recent' ? 'selected' : ''}>Ordenar: Recentes</option>
-        </select>
+        <div style="display:flex; align-items:center; gap:8px;">
+          ${state.songFilter === 'recent' && recentCount > 0 ? `
+            <button class="btn btn-ghost btn-sm" style="color:var(--accent-chord);" data-action="clear-history">Limpar histórico</button>
+          ` : ''}
+          <select id="song-sort-select" class="sort-select" aria-label="Ordenar músicas">
+            <option value="title" ${state.songSort === 'title' ? 'selected' : ''}>Ordenar: Título A-Z</option>
+            <option value="artist" ${state.songSort === 'artist' ? 'selected' : ''}>Ordenar: Artista</option>
+            <option value="key" ${state.songSort === 'key' ? 'selected' : ''}>Ordenar: Tom</option>
+            <option value="recent" ${state.songSort === 'recent' ? 'selected' : ''}>Ordenar: Recentes</option>
+          </select>
+        </div>
       </div>
 
       <div id="song-list-region">
@@ -458,6 +841,9 @@ function renderLibraryView() {
   `;
 }
 
+// ============================================================================
+// Repertórios (100% preservado da V0.1.0)
+// ============================================================================
 function renderRepertoiresView() {
   const reps = state.data.repertoires;
 
@@ -474,7 +860,7 @@ function renderRepertoiresView() {
         <div class="empty-state">
           <div class="empty-icon">${ICONS.list}</div>
           <h3>Nenhum repertório criado</h3>
-          <p>Monte listas personalizadas para ensaios, shows ou momentos acústicos e navegue entre músicas rapidamente.</p>
+          <p>Monte listas personalizadas para ensaios, cultos ou apresentações e navegue entre músicas rapidamente.</p>
           <button class="btn btn-primary btn-sm" data-action="open-new-repertoire">${ICONS.plus} Criar repertório</button>
         </div>
       ` : reps.map((rep) => {
@@ -515,7 +901,7 @@ function renderRepertoiresView() {
                     <span class="rep-song-num">${idx + 1}</span>
                     <div class="rep-song-info" data-action="open-song-in-rep" data-song-id="${escapeHtml(s.id)}" data-rep-id="${escapeHtml(rep.id)}">
                       <div class="rep-song-name">${escapeHtml(s.title)}</div>
-                      <div class="rep-song-sub">${escapeHtml(s.artist)} • <strong style="color:var(--accent-chord); font-family:var(--font-mono);">${escapeHtml(s.key)}</strong></div>
+                      <div class="rep-song-sub">${escapeHtml(s.artist)} • <strong style="color:var(--accent-chord); font-family:var(--font-mono);">${escapeHtml(s.preferredKey || s.key)}</strong>${s.capo > 0 ? ` • Capo ${s.capo}ª` : ''}</div>
                     </div>
                     <div class="rep-reorder-btns">
                       <button class="icon-btn" style="width:32px;height:32px;" data-action="move-rep-song" data-rep-id="${escapeHtml(rep.id)}" data-index="${idx}" data-dir="-1" ${idx === 0 ? 'disabled style="opacity:0.25;width:32px;height:32px;"' : ''} aria-label="Mover para cima">${ICONS.chevUp}</button>
@@ -533,92 +919,102 @@ function renderRepertoiresView() {
   `;
 }
 
-function getFilteredChords() {
-  const q = state.chordSearch.trim().toLowerCase();
-  return getAllChords().filter((c) => {
-    if (state.chordCategory !== 'all' && c.category !== state.chordCategory) return false;
-    if (!q) return true;
-    return c.name.toLowerCase().includes(q) || c.label.toLowerCase().includes(q);
-  });
-}
+// ============================================================================
+// Ajustes (Personalização Visual + Lixeira + Histórico + Backup + PWA)
+// ============================================================================
+const CHORD_COLOR_PRESETS = [
+  { label: 'Vermelho BoldUp', value: '', preview: '#FF3B4D' },
+  { label: 'Âmbar Palco', value: '#F59E0B', preview: '#F59E0B' },
+  { label: 'Azul Ciano', value: '#38BDF8', preview: '#38BDF8' },
+  { label: 'Verde Esmeralda', value: '#22C55E', preview: '#22C55E' },
+  { label: 'Branco/Preto', value: '#E4E4E7', preview: '#E4E4E7' }
+];
 
-function renderChordsGridMarkup() {
-  const chords = getFilteredChords();
-  if (!chords.length) {
-    return `
-      <div class="empty-state">
-        <div class="empty-icon">${ICONS.grid}</div>
-        <h3>Acorde não encontrado</h3>
-        <p>Tente buscar pela cifra (ex: G, Am7, C7M, D/F#) ou mude a categoria.</p>
-      </div>
-    `;
-  }
-
-  return `
-    <div class="chords-grid">
-      ${chords.map((chord) => `
-        <article class="chord-card" data-action="open-chord" data-chord="${escapeHtml(chord.name)}" role="button" tabindex="0">
-          <div class="chord-card-name">${escapeHtml(chord.name)}</div>
-          ${renderChordSVG(chord.voicings[0])}
-          <div class="chord-card-sub">${escapeHtml(chord.voicings.length > 1 ? `${chord.voicings.length} posições` : chord.voicings[0].name)}</div>
-        </article>
-      `).join('')}
-    </div>
-  `;
-}
-
-function renderChordsView() {
-  const filtered = getFilteredChords();
-  return `
-    <section aria-label="Dicionário de acordes de violão">
-      <div class="search-box">
-        ${ICONS.search}
-        <input
-          id="chord-search-input"
-          class="search-input"
-          type="search"
-          placeholder="Buscar acorde (ex: Am7, C7M, D/F#, F)..."
-          value="${escapeHtml(state.chordSearch)}"
-          autocomplete="off"
-        />
-        ${state.chordSearch ? `<button class="search-clear" id="clear-chord-search" aria-label="Limpar busca">${ICONS.x}</button>` : ''}
-      </div>
-
-      <div class="chip-strip" role="tablist" aria-label="Categorias de acordes">
-        ${CHORD_CATEGORIES.map((cat) => `
-          <button class="chip ${state.chordCategory === cat.id ? 'is-active' : ''}" data-chord-cat="${cat.id}">
-            ${cat.label}
-          </button>
-        `).join('')}
-      </div>
-
-      <div class="section-meta">
-        <span class="section-label" id="chords-count-label">${filtered.length} ${filtered.length === 1 ? 'acorde' : 'acordes'} • Afinação Padrão (E A D G B e)</span>
-      </div>
-
-      <div id="chord-grid-region">
-        ${renderChordsGridMarkup()}
-      </div>
-    </section>
-  `;
-}
+const LYRIC_COLOR_PRESETS = [
+  { label: 'Padrão do tema', value: '', preview: '#FAFAFA' },
+  { label: 'Cinza suave', value: '#D4D4D8', preview: '#D4D4D8' },
+  { label: 'Marfim', value: '#FEF3C7', preview: '#FEF3C7' },
+  { label: 'Grafite (Claro)', value: '#18181B', preview: '#18181B' }
+];
 
 function renderSettingsView() {
-  const { theme, accidentalMode, fontSize, showChordStrip } = state.data.settings;
+  const s = state.data.settings;
+  const trash = state.data.trash || [];
+  const historyCount = (state.data.history || []).length;
   const isStandalone = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
 
   return `
-    <section aria-label="Ajustes, importação e backup">
-      <div class="settings-group-title">Aparência & Leitura</div>
+    <section aria-label="Ajustes, personalização, lixeira e backup">
+      <div class="settings-group-title">Aparência & Personalização Visual</div>
       <div class="settings-group">
         <div class="setting-row">
           <div class="setting-info">
             <div class="setting-title">Tema do aplicativo</div>
-            <div class="setting-desc">Modo escuro otimizado para leitura em palco</div>
+            <div class="setting-desc">Modo escuro otimizado para palco ou modo claro</div>
           </div>
           <div class="segmented">
-            <button class="${theme === 'dark' ? 'is-active' : ''}" data-setting-theme="dark">Escuro</button>
-            <button class="${theme === 'light' ? 'is-active' : ''}" data-setting-theme="light">Claro</button>
+            <button class="${s.theme === 'dark' ? 'is-active' : ''}" data-setting-theme="dark">Escuro</button>
+            <button class="${s.theme === 'light' ? 'is-active' : ''}" data-setting-theme="light">Claro</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">Cor dos acordes</div>
+            <div class="setting-desc">Contraste preservado com alinhamento monoespaçado</div>
+          </div>
+          <div class="color-swatches">
+            ${CHORD_COLOR_PRESETS.map((c) => `
+              <button class="color-swatch ${s.chordColor === c.value ? 'is-active' : ''}" style="background:${c.preview};" data-setting-chord-color="${c.value}" title="${c.label}" aria-label="${c.label}"></button>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">Cor da letra</div>
+            <div class="setting-desc">Personalize o tom da letra na cifra</div>
+          </div>
+          <div class="color-swatches">
+            ${LYRIC_COLOR_PRESETS.map((c) => `
+              <button class="color-swatch ${s.lyricColor === c.value ? 'is-active' : ''}" style="background:${c.preview};" data-setting-lyric-color="${c.value}" title="${c.label}" aria-label="${c.label}"></button>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">Tamanho padrão da fonte</div>
+            <div class="setting-desc">Aplicado na leitura das cifras (${s.fontSize}px)</div>
+          </div>
+          <div class="control-group">
+            <button class="ctrl-btn" data-action="font-dec" aria-label="Diminuir fonte">A-</button>
+            <span class="ctrl-readout is-neutral">${s.fontSize}</span>
+            <button class="ctrl-btn" data-action="font-inc" aria-label="Aumentar fonte">A+</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">Espaçamento entre linhas</div>
+            <div class="setting-desc">Altura da linha (${Number(s.lineHeight || 1.52).toFixed(2)})</div>
+          </div>
+          <div class="control-group">
+            <button class="ctrl-btn" data-action="lineheight-dec">−</button>
+            <span class="ctrl-readout is-neutral">${Number(s.lineHeight || 1.52).toFixed(2)}</span>
+            <button class="ctrl-btn" data-action="lineheight-inc">+</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">Espaçamento entre seções</div>
+            <div class="setting-desc">Margem acima de [Verso], [Refrão], [Ponte] (${s.sectionSpacing ?? 16}px)</div>
+          </div>
+          <div class="control-group">
+            <button class="ctrl-btn" data-action="secspace-dec">−</button>
+            <span class="ctrl-readout is-neutral">${s.sectionSpacing ?? 16}</span>
+            <button class="ctrl-btn" data-action="secspace-inc">+</button>
           </div>
         </div>
 
@@ -628,21 +1024,9 @@ function renderSettingsView() {
             <div class="setting-desc">Preferência ao transpor cifras</div>
           </div>
           <div class="segmented">
-            <button class="${accidentalMode === 'auto' ? 'is-active' : ''}" data-setting-acc="auto">Auto</button>
-            <button class="${accidentalMode === 'sharp' ? 'is-active' : ''}" data-setting-acc="sharp">#</button>
-            <button class="${accidentalMode === 'flat' ? 'is-active' : ''}" data-setting-acc="flat">b</button>
-          </div>
-        </div>
-
-        <div class="setting-row">
-          <div class="setting-info">
-            <div class="setting-title">Tamanho padrão da fonte</div>
-            <div class="setting-desc">Aplicado na leitura das cifras (${fontSize}px)</div>
-          </div>
-          <div class="control-group">
-            <button class="ctrl-btn" data-action="font-dec" aria-label="Diminuir fonte">A-</button>
-            <span class="ctrl-readout is-neutral">${fontSize}</span>
-            <button class="ctrl-btn" data-action="font-inc" aria-label="Aumentar fonte">A+</button>
+            <button class="${s.accidentalMode === 'auto' ? 'is-active' : ''}" data-setting-acc="auto">Auto</button>
+            <button class="${s.accidentalMode === 'sharp' ? 'is-active' : ''}" data-setting-acc="sharp">#</button>
+            <button class="${s.accidentalMode === 'flat' ? 'is-active' : ''}" data-setting-acc="flat">b</button>
           </div>
         </div>
 
@@ -652,18 +1036,101 @@ function renderSettingsView() {
             <div class="setting-desc">Exibir resumo clicável de acordes no topo da cifra</div>
           </div>
           <div class="segmented">
-            <button class="${showChordStrip ? 'is-active' : ''}" data-setting-strip="true">Sim</button>
-            <button class="${!showChordStrip ? 'is-active' : ''}" data-setting-strip="false">Não</button>
+            <button class="${s.showChordStrip ? 'is-active' : ''}" data-setting-strip="true">Sim</button>
+            <button class="${!s.showChordStrip ? 'is-active' : ''}" data-setting-strip="false">Não</button>
           </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">Modo apresentação — metadados</div>
+            <div class="setting-desc">Exibir tom, capotraste e BPM no topo da apresentação</div>
+          </div>
+          <div class="segmented">
+            <button class="${s.stageShowMeta !== false ? 'is-active' : ''}" data-setting-stage-meta="true">Sim</button>
+            <button class="${s.stageShowMeta === false ? 'is-active' : ''}" data-setting-stage-meta="false">Não</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">Modo apresentação — anotações</div>
+            <div class="setting-desc">Exibir suas anotações pessoais durante a apresentação</div>
+          </div>
+          <div class="segmented">
+            <button class="${s.stageShowNotes ? 'is-active' : ''}" data-setting-stage-notes="true">Sim</button>
+            <button class="${!s.stageShowNotes ? 'is-active' : ''}" data-setting-stage-notes="false">Não</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">Identidade original BoldUp</div>
+            <div class="setting-desc">Restaura cores, fontes e espaçamentos originais sem apagar cifras</div>
+          </div>
+          <button class="btn btn-secondary btn-sm" id="btn-reset-visual" data-action="reset-visual-prefs">
+            Restaurar padrão
+          </button>
         </div>
       </div>
 
-      <div class="settings-group-title">Importação & Backup Local (JSON)</div>
+      <div class="settings-group-title" id="settings-trash-section">Lixeira (${trash.length})</div>
+      <div class="settings-group">
+        ${!trash.length ? `
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title">A lixeira está vazia</div>
+              <div class="setting-desc">Cifras excluídas ficam guardadas aqui até você restaurá-las ou excluí-las permanentemente.</div>
+            </div>
+          </div>
+        ` : `
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title">${trash.length} ${trash.length === 1 ? 'cifra na lixeira' : 'cifras na lixeira'}</div>
+              <div class="setting-desc">Nenhuma exclusão permanente automática é executada.</div>
+            </div>
+            <button class="btn btn-danger btn-sm" id="btn-empty-trash" data-action="empty-trash">
+              ${ICONS.trash} Esvaziar lixeira
+            </button>
+          </div>
+          ${trash.map((entry) => `
+            <div class="trash-item-row">
+              <div style="min-width:0; flex:1;">
+                <div class="setting-title">${escapeHtml(entry.song.title)}</div>
+                <div class="setting-desc">
+                  ${escapeHtml(entry.song.artist)} • Tom ${escapeHtml(entry.song.key || 'C')} • Excluída em ${escapeHtml(formatDateTimePT(entry.deletedAt))}
+                  ${entry.repertoires && entry.repertoires.length ? `<br/>Repertórios vinculados: ${escapeHtml(entry.repertoires.map((r) => r.name).join(', '))}` : ''}
+                </div>
+              </div>
+              <div style="display:flex; gap:6px; flex-shrink:0;">
+                <button class="btn btn-secondary btn-sm" data-action="restore-trash-song" data-id="${escapeHtml(entry.song.id)}">
+                  ${ICONS.restore} Restaurar
+                </button>
+                <button class="btn btn-danger btn-sm" data-action="perm-delete-trash-song" data-id="${escapeHtml(entry.song.id)}" aria-label="Excluir permanentemente">
+                  ${ICONS.trash}
+                </button>
+              </div>
+            </div>
+          `).join('')}
+        `}
+      </div>
+
+      <div class="settings-group-title">Histórico & Backup Local (JSON)</div>
       <div class="settings-group">
         <div class="setting-row">
           <div class="setting-info">
-            <div class="setting-title">Importar cifra (Texto ou ChordPro)</div>
-            <div class="setting-desc">Cole uma cifra ou carregue arquivo .txt / .cho / .chordpro</div>
+            <div class="setting-title">Histórico de músicas tocadas (${historyCount})</div>
+            <div class="setting-desc">Armazenado somente neste dispositivo, sem envio externo</div>
+          </div>
+          <button class="btn btn-secondary btn-sm" data-action="clear-history" ${historyCount === 0 ? 'disabled style="opacity:0.45;"' : ''}>
+            Limpar histórico
+          </button>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">Importar cifra (Texto, Web ou ChordPro)</div>
+            <div class="setting-desc">Limpeza automática com prévia editável e detecção de duplicidades</div>
           </div>
           <button class="btn btn-secondary btn-sm" id="btn-settings-import" data-action="open-import-modal">
             ${ICONS.upload} Importar
@@ -672,8 +1139,8 @@ function renderSettingsView() {
 
         <div class="setting-row">
           <div class="setting-info">
-            <div class="setting-title">Exportar backup completo</div>
-            <div class="setting-desc">Baixa todas as músicas (${state.data.songs.length}), repertórios (${state.data.repertoires.length}) e ajustes em JSON</div>
+            <div class="setting-title">Exportar backup completo (JSON datado)</div>
+            <div class="setting-desc">Inclui músicas (${state.data.songs.length}), favoritos, repertórios (${state.data.repertoires.length}), anotações, histórico, batidas e lixeira (${trash.length})</div>
           </div>
           <button class="btn btn-primary btn-sm" id="btn-export-backup" data-action="export-backup">
             ${ICONS.download} Exportar
@@ -683,7 +1150,7 @@ function renderSettingsView() {
         <div class="setting-row">
           <div class="setting-info">
             <div class="setting-title">Restaurar backup JSON</div>
-            <div class="setting-desc">Mescle ou substitua seus dados a partir de um arquivo JSON</div>
+            <div class="setting-desc">Compatível com backups da V0.1.0 e V0.2.0 (mesclar ou substituir)</div>
           </div>
           <button class="btn btn-secondary btn-sm" id="btn-restore-backup" data-action="open-restore-modal">
             ${ICONS.upload} Restaurar
@@ -704,6 +1171,18 @@ function renderSettingsView() {
           </span>
         </div>
 
+        ${state.updateAvailable ? `
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-title">Atualização disponível</div>
+              <div class="setting-desc">Uma nova versão do aplicativo está pronta para ser aplicada com segurança</div>
+            </div>
+            <button class="btn btn-primary btn-sm" data-action="apply-sw-update">
+              ${ICONS.refresh} Atualizar agora
+            </button>
+          </div>
+        ` : ''}
+
         ${state.deferredInstallPrompt && !isStandalone ? `
           <div class="setting-row">
             <div class="setting-info">
@@ -719,9 +1198,9 @@ function renderSettingsView() {
         <div class="setting-row">
           <div class="setting-info">
             <div class="setting-title">BoldUp Cifras V${APP_VERSION}</div>
-            <div class="setting-desc">Uso pessoal • 100% gratuito • Sem anúncios • Dados locais</div>
+            <div class="setting-desc">Esquema v${SCHEMA_VERSION} • 100% gratuito • Sem anúncios • Dados locais</div>
           </div>
-          <button class="btn btn-ghost btn-sm" data-action="reset-demo-data" title="Restaurar músicas de exemplo iniciais">
+          <button class="btn btn-ghost btn-sm" data-action="reset-demo-data">
             Restaurar exemplos
           </button>
         </div>
@@ -730,6 +1209,9 @@ function renderSettingsView() {
   `;
 }
 
+// ============================================================================
+// Tela da Música (Execução + Modo Culto / Apresentação)
+// ============================================================================
 function renderSongView() {
   const song = getSongById(state.activeSongId);
   if (!song) {
@@ -738,12 +1220,20 @@ function renderSongView() {
   }
 
   const accMode = state.data.settings.accidentalMode;
-  const currentKey = transposeKey(song.key || 'C', state.transposeSteps, accMode);
-  const transposedContent = transposeContent(song.content, state.transposeSteps, currentKey, accMode);
+  const capoState = computeCapoState({
+    originalKey: song.key || 'C',
+    soundingOffset: state.soundingOffset,
+    capo: song.capo || 0,
+    accidentalMode: accMode
+  });
+  const transposedContent = transposeContent(song.content, capoState.chordRenderSteps, capoState.playedKey, accMode);
   const uniqueChords = extractUniqueChords(transposedContent);
-  const sheetHtml = renderChordSheetHTML(transposedContent);
+  const sheetHtml = renderChordSheetHTML(transposedContent, state.activeViewMode);
+  const songSpeed = getEffectiveScrollSpeed(song);
+  const linkedRhythm = song.rhythmId ? getRhythmById(song.rhythmId) : null;
+  const tuningPreset = getTuningPreset(song.tuning || 'standard', song.customTuning);
 
-  // Contexto de repertório (se aberto via lista)
+  // Contexto de repertório
   let setlistContext = null;
   if (state.activeSetlistId) {
     const rep = getRepertoireById(state.activeSetlistId);
@@ -762,22 +1252,29 @@ function renderSongView() {
     }
   }
 
-  // Modo Apresentação (Sem Distrações)
+  // Modo Culto / Apresentação Aprimorado
   if (state.stageMode) {
+    const showMeta = state.data.settings.stageShowMeta !== false;
+    const showNotes = Boolean(state.data.settings.stageShowNotes) && song.notes && song.notes.trim();
+
     return `
       <div class="stage-top-minimal" id="stage-surface">
         <div class="stage-head-text">
           <h1 class="stage-title">${escapeHtml(song.title)}</h1>
-          <div class="stage-meta">
-            ${escapeHtml(song.artist || '')} • Tom <strong>${escapeHtml(currentKey)}</strong>
-          </div>
+          ${showMeta ? `
+            <div class="stage-meta">
+              ${escapeHtml(song.artist || '')} • Tom <strong>${escapeHtml(capoState.soundingKey)}</strong>${capoState.capo > 0 ? ` • Capo <strong>${capoState.capo}ª</strong> (${escapeHtml(capoState.playedKey)})` : ''}${song.bpm ? ` • <strong>${song.bpm}</strong> BPM` : ''}
+            </div>
+          ` : ''}
         </div>
-        <button class="btn btn-secondary btn-sm" id="btn-exit-stage" data-action="exit-stage" aria-label="Sair do modo apresentação" title="Sair do modo apresentação">
+        <button class="btn btn-secondary btn-sm" id="btn-exit-stage" data-action="exit-stage" aria-label="Sair do modo apresentação">
           ${ICONS.exitStage} Sair
         </button>
       </div>
 
-      <div class="chord-sheet-wrap" id="stage-sheet-tap" style="padding-bottom: 110px;">
+      ${showNotes ? `<div class="stage-notes-banner">${escapeHtml(song.notes.trim())}</div>` : ''}
+
+      <div class="chord-sheet-wrap" id="stage-sheet-tap" style="padding-bottom: 120px;">
         <div class="chord-sheet">${sheetHtml}</div>
       </div>
 
@@ -792,14 +1289,14 @@ function renderSongView() {
           ${state.isScrolling ? ICONS.pause : ICONS.play}
         </button>
         <button class="ctrl-btn" data-action="speed-dec" aria-label="Diminuir velocidade">−</button>
-        <span class="ctrl-readout is-neutral">${state.data.settings.scrollSpeed.toFixed(1)}x</span>
+        <span class="ctrl-readout is-neutral">${songSpeed.toFixed(1)}x</span>
         <button class="ctrl-btn" data-action="speed-inc" aria-label="Aumentar velocidade">+</button>
 
         <div class="stage-divider"></div>
 
-        <button class="ctrl-btn" data-action="transpose-down" aria-label="Baixar meio tom">♭</button>
-        <span class="ctrl-readout" data-action="open-key-picker" title="Escolher tom">${escapeHtml(currentKey)}</span>
-        <button class="ctrl-btn" data-action="transpose-up" aria-label="Subir meio tom">♯</button>
+        <button class="ctrl-btn ${state.metroPlaying ? 'is-accent' : ''}" data-action="open-song-metronome" aria-label="Metrônomo" title="Metrônomo">
+          ${ICONS.metronome}
+        </button>
 
         <div class="stage-divider"></div>
 
@@ -809,7 +1306,7 @@ function renderSongView() {
     `;
   }
 
-  // Modo Normal de Visualização
+  // Modo Normal da Música (limpo, com menu contextual ⋮ para ações extras)
   return `
     <header class="song-header">
       <button class="icon-btn" id="btn-back-library" data-action="close-song" aria-label="Voltar">
@@ -820,7 +1317,7 @@ function renderSongView() {
         <div class="song-header-sub">
           <span>${escapeHtml(song.artist || 'Artista desconhecido')}</span>
           <span>•</span>
-          <span>Tom <span class="song-header-key">${escapeHtml(currentKey)}</span>${state.transposeSteps !== 0 ? ` (orig. ${escapeHtml(song.key || 'C')})` : ''}</span>
+          <span>Tom <span class="song-header-key">${escapeHtml(capoState.soundingKey)}</span>${capoState.capo > 0 ? ` • Capo ${capoState.capo}ª (${escapeHtml(capoState.playedKey)})` : ''}${song.bpm ? ` • ${song.bpm} BPM` : ''}</span>
         </div>
       </div>
       <button class="icon-btn ${song.favorite ? 'is-active' : ''}" id="btn-song-fav" data-action="toggle-favorite" data-id="${escapeHtml(song.id)}" aria-label="Favoritar">
@@ -829,8 +1326,11 @@ function renderSongView() {
       <button class="icon-btn" id="btn-song-edit" data-action="open-edit-song" data-id="${escapeHtml(song.id)}" aria-label="Editar música" title="Editar">
         ${ICONS.edit}
       </button>
-      <button class="icon-btn is-active" id="btn-enter-stage" data-action="enter-stage" aria-label="Modo apresentação" title="Modo apresentação sem distrações">
+      <button class="icon-btn is-active" id="btn-enter-stage" data-action="enter-stage" aria-label="Modo culto / apresentação" title="Modo apresentação">
         ${ICONS.stage}
+      </button>
+      <button class="icon-btn" id="btn-song-more" data-action="open-song-menu" data-id="${escapeHtml(song.id)}" aria-label="Mais ações" title="PDF, Compartilhar, Anotações, Duplicar...">
+        ${ICONS.more}
       </button>
     </header>
 
@@ -851,12 +1351,18 @@ function renderSongView() {
 
     <div class="perf-bar" role="region" aria-label="Controles de execução">
       <div class="perf-row">
-        <div class="control-group" aria-label="Transposição de tom">
+        <div class="control-group" aria-label="Transposição e Capotraste">
           <button class="ctrl-btn" id="btn-transpose-down" data-action="transpose-down" aria-label="Baixar meio tom">− ½</button>
-          <button class="ctrl-readout" id="btn-key-picker" data-action="open-key-picker" title="Selecionar tom ou salvar transposição">
-            ${escapeHtml(currentKey)}
+          <button class="ctrl-readout" id="btn-key-picker" data-action="open-key-picker" title="Tom preferido e Capotraste">
+            ${escapeHtml(capoState.soundingKey)}${capoState.capo > 0 ? ` · C${capoState.capo}` : ''}
           </button>
           <button class="ctrl-btn" id="btn-transpose-up" data-action="transpose-up" aria-label="Subir meio tom">+ ½</button>
+        </div>
+
+        <div class="segmented" role="group" aria-label="Modo de visualização">
+          <button class="${state.activeViewMode === 'full' ? 'is-active' : ''}" data-view-mode="full">Completa</button>
+          <button class="${state.activeViewMode === 'chords' ? 'is-active' : ''}" data-view-mode="chords">Acordes</button>
+          <button class="${state.activeViewMode === 'lyrics' ? 'is-active' : ''}" data-view-mode="lyrics">Letra</button>
         </div>
 
         <div class="control-group" aria-label="Tamanho da fonte">
@@ -878,24 +1384,55 @@ function renderSongView() {
             min="0.5"
             max="5"
             step="0.5"
-            value="${state.data.settings.scrollSpeed}"
-            aria-label="Velocidade da rolagem automática"
+            value="${songSpeed}"
+            aria-label="Velocidade da rolagem automática desta música"
           />
-          <span class="speed-val" id="scroll-speed-val">${state.data.settings.scrollSpeed.toFixed(1)}x</span>
+          <span class="speed-val" id="scroll-speed-val" title="${song.scrollSpeed !== null ? 'Velocidade salva para esta música' : 'Velocidade padrão global'}">${songSpeed.toFixed(1)}x</span>
         </div>
 
-        ${state.transposeSteps !== 0 ? `
-          <button class="btn btn-secondary btn-sm" id="btn-reset-key" data-action="reset-transpose" title="Voltar ao tom original">
-            Original (${escapeHtml(song.key || 'C')})
-          </button>
-        ` : ''}
+        <button class="btn btn-secondary btn-sm ${state.metroPlaying ? 'btn-primary' : ''}" id="btn-song-metro" data-action="open-song-metronome">
+          ${ICONS.metronome} ${song.bpm ? `${song.bpm} BPM` : 'Metrônomo'}
+        </button>
       </div>
     </div>
 
-    ${state.data.settings.showChordStrip && uniqueChords.length ? `
+    ${song.tuning && song.tuning !== 'standard' ? `
+      <div class="song-extra-strip">
+        <div class="song-extra-head">
+          <span>Afinação: ${escapeHtml(tuningPreset.name)}</span>
+          ${song.composer ? `<span>Comp.: ${escapeHtml(song.composer)}</span>` : ''}
+        </div>
+      </div>
+    ` : song.composer ? `
+      <div class="song-extra-strip">
+        <div class="song-extra-head"><span>Composição: ${escapeHtml(song.composer)}</span></div>
+      </div>
+    ` : ''}
+
+    ${linkedRhythm ? `
+      <div class="song-extra-strip">
+        <div class="song-extra-head">
+          <span>Batida: ${escapeHtml(linkedRhythm.name)} (${escapeHtml(linkedRhythm.timeSignature)})</span>
+          <button class="btn btn-ghost btn-sm" style="min-height:24px; padding:0 6px; font-size:11px;" data-action="open-song-metronome">Metrônomo</button>
+        </div>
+        ${renderRhythmStripHTML(linkedRhythm, { compact: true })}
+      </div>
+    ` : ''}
+
+    ${song.notes && song.notes.trim() ? `
+      <div class="song-extra-strip is-notes">
+        <div class="song-extra-head">
+          <span>Anotações pessoais</span>
+          <button class="btn btn-ghost btn-sm" style="min-height:24px; padding:0 6px; font-size:11px;" data-action="open-notes-modal" data-id="${escapeHtml(song.id)}">Editar</button>
+        </div>
+        <p class="song-notes-text">${escapeHtml(song.notes.trim())}</p>
+      </div>
+    ` : ''}
+
+    ${state.data.settings.showChordStrip && state.activeViewMode !== 'lyrics' && uniqueChords.length ? `
       <div class="chords-strip" aria-label="Acordes usados nesta música">
         ${uniqueChords.map((c) => `
-          <button class="chord-pill" data-chord="${escapeHtml(c)}" title="Ver diagrama de ${escapeHtml(c)}">${escapeHtml(c)}</button>
+          <button class="chord-pill" data-chord="${escapeHtml(c)}" data-tuning="${escapeHtml(song.tuning || 'standard')}" title="Ver diagrama de ${escapeHtml(c)}">${escapeHtml(c)}</button>
         `).join('')}
       </div>
     ` : ''}
@@ -903,16 +1440,21 @@ function renderSongView() {
     <div class="chord-sheet-wrap">
       <div class="chord-sheet" id="chord-sheet-content">${sheetHtml}</div>
 
-      <div style="margin-top: 32px; padding-top: 18px; border-top: 1px solid var(--border-subtle); display: flex; flex-wrap: wrap; gap: 8px;">
+      <div style="margin-top: 30px; padding-top: 16px; border-top: 1px solid var(--border-subtle); display: flex; flex-wrap: wrap; gap: 8px;">
+        <button class="btn btn-secondary btn-sm" data-action="open-pdf-modal" data-id="${escapeHtml(song.id)}">
+          ${ICONS.pdf} PDF BoldUp
+        </button>
+        <button class="btn btn-secondary btn-sm" data-action="open-share-modal" data-id="${escapeHtml(song.id)}">
+          ${ICONS.share} Compartilhar
+        </button>
         <button class="btn btn-secondary btn-sm" data-action="open-add-to-rep" data-id="${escapeHtml(song.id)}">
           ${ICONS.folderPlus} Repertório
         </button>
-        <button class="btn btn-secondary btn-sm" data-action="copy-chordpro" data-id="${escapeHtml(song.id)}">
-          ${ICONS.copy} Copiar ChordPro
-        </button>
-        <button class="btn btn-danger btn-sm" data-action="delete-song" data-id="${escapeHtml(song.id)}" style="margin-left: auto;">
-          ${ICONS.trash} Excluir
-        </button>
+        ${song.youtubeUrl ? `
+          <a class="btn btn-secondary btn-sm" href="${escapeHtml(sanitizeExternalUrl(song.youtubeUrl))}" target="_blank" rel="noopener noreferrer" title="Abrir referência no YouTube (requer internet)">
+            ${ICONS.youtube} YouTube ${ICONS.external}
+          </a>
+        ` : ''}
       </div>
     </div>
   `;
@@ -924,8 +1466,17 @@ function renderSongView() {
 function render() {
   applyThemeAndPrefs();
 
+  const updateBannerHtml = state.updateAvailable && !state.stageMode && !state.isEditingSong
+    ? `
+      <div class="update-banner" role="status">
+        <span class="update-banner-text"><span class="update-dot"></span>Nova versão disponível</span>
+        <button class="btn btn-primary btn-sm" data-action="apply-sw-update">${ICONS.refresh} Atualizar</button>
+      </div>
+    `
+    : '';
+
   if (state.activeSongId) {
-    appEl.innerHTML = `<main class="main-view is-song-view">${renderSongView()}</main>`;
+    appEl.innerHTML = `${updateBannerHtml}<main class="main-view is-song-view">${renderSongView()}</main>`;
     bindDynamicInputs();
     return;
   }
@@ -933,7 +1484,7 @@ function render() {
   let contentHtml = '';
   if (state.activeTab === 'songs') contentHtml = renderLibraryView();
   else if (state.activeTab === 'repertoires') contentHtml = renderRepertoiresView();
-  else if (state.activeTab === 'chords') contentHtml = renderChordsView();
+  else if (state.activeTab === 'tools') contentHtml = renderToolsView(state);
   else if (state.activeTab === 'settings') contentHtml = renderSettingsView();
 
   appEl.innerHTML = `
@@ -956,6 +1507,7 @@ function render() {
         </button>
       </div>
     </header>
+    ${updateBannerHtml}
 
     <main class="main-view">${contentHtml}</main>
 
@@ -968,9 +1520,9 @@ function render() {
         ${ICONS.list}
         <span>Repertórios</span>
       </button>
-      <button class="nav-item ${state.activeTab === 'chords' ? 'is-active' : ''}" id="nav-chords" data-tab="chords">
-        ${ICONS.grid}
-        <span>Acordes</span>
+      <button class="nav-item ${state.activeTab === 'tools' ? 'is-active' : ''}" id="nav-tools" data-tab="tools">
+        ${ICONS.tools}
+        <span>Ferramentas</span>
       </button>
       <button class="nav-item ${state.activeTab === 'settings' ? 'is-active' : ''}" id="nav-settings" data-tab="settings">
         ${ICONS.settings}
@@ -993,21 +1545,6 @@ function bindDynamicInputs() {
       if (countLabel) {
         const n = getFilteredSongs().length;
         countLabel.textContent = `${n} ${n === 1 ? 'música' : 'músicas'}`;
-      }
-      const existingClear = document.getElementById('clear-song-search');
-      if (state.songSearch && !existingClear) {
-        const btn = document.createElement('button');
-        btn.className = 'search-clear';
-        btn.id = 'clear-song-search';
-        btn.setAttribute('aria-label', 'Limpar busca');
-        btn.innerHTML = ICONS.x;
-        btn.addEventListener('click', () => {
-          state.songSearch = '';
-          render();
-        });
-        songSearchInput.parentElement.appendChild(btn);
-      } else if (!state.songSearch && existingClear) {
-        existingClear.remove();
       }
     });
   }
@@ -1032,12 +1569,11 @@ function bindDynamicInputs() {
   if (chordSearchInput) {
     chordSearchInput.addEventListener('input', (e) => {
       state.chordSearch = e.target.value;
-      const gridRegion = document.getElementById('chord-grid-region');
-      const countLabel = document.getElementById('chords-count-label');
-      if (gridRegion) gridRegion.innerHTML = renderChordsGridMarkup();
-      if (countLabel) {
-        const n = getFilteredChords().length;
-        countLabel.textContent = `${n} ${n === 1 ? 'acorde' : 'acordes'} • Afinação Padrão (E A D G B e)`;
+      render();
+      const restored = document.getElementById('chord-search-input');
+      if (restored) {
+        restored.focus();
+        restored.setSelectionRange(restored.value.length, restored.value.length);
       }
     });
   }
@@ -1050,12 +1586,74 @@ function bindDynamicInputs() {
     });
   }
 
+  const chordTuningSelect = document.getElementById('chord-tuning-select');
+  if (chordTuningSelect) {
+    chordTuningSelect.addEventListener('change', (e) => {
+      state.chordTuning = e.target.value;
+      render();
+    });
+  }
+
+  const tunerTuningSelect = document.getElementById('tuner-tuning-select');
+  if (tunerTuningSelect) {
+    tunerTuningSelect.addEventListener('change', (e) => {
+      state.tunerTuning = e.target.value;
+      state.tunerLockedString = null;
+      tuner.configure({ tuningId: state.tunerTuning, lockedStringIndex: null });
+      render();
+    });
+  }
+
+  document.querySelectorAll('[data-custom-string-idx]').forEach((sel) => {
+    sel.addEventListener('change', (e) => {
+      const idx = Number(sel.dataset.customStringIdx);
+      state.tunerCustomNotes[idx] = e.target.value;
+      tuner.configure({ customNotes: state.tunerCustomNotes });
+      render();
+    });
+  });
+
+  const theoryRootSel = document.getElementById('theory-root-select');
+  if (theoryRootSel) {
+    theoryRootSel.addEventListener('change', (e) => {
+      state.theoryRoot = e.target.value;
+      render();
+    });
+  }
+
+  const theoryScaleSel = document.getElementById('theory-scale-select');
+  if (theoryScaleSel) {
+    theoryScaleSel.addEventListener('change', (e) => {
+      state.theoryScaleId = e.target.value;
+      render();
+    });
+  }
+
+  const theoryFieldSel = document.getElementById('theory-field-select');
+  if (theoryFieldSel) {
+    theoryFieldSel.addEventListener('change', (e) => {
+      state.theoryFieldId = e.target.value;
+      render();
+    });
+  }
+
+  // Metrônomo sliders/checkboxes
+  bindMetronomeInputs(document);
+
+  // Velocidade de rolagem individual por música
   const speedSlider = document.getElementById('scroll-speed-slider');
   if (speedSlider) {
     speedSlider.addEventListener('input', (e) => {
-      state.data.settings.scrollSpeed = parseFloat(e.target.value);
+      const val = parseFloat(e.target.value);
+      const song = getSongById(state.activeSongId);
+      if (song) {
+        song.scrollSpeed = val;
+        song.updatedAt = new Date().toISOString();
+      } else {
+        state.data.settings.scrollSpeed = val;
+      }
       const readout = document.getElementById('scroll-speed-val');
-      if (readout) readout.textContent = `${state.data.settings.scrollSpeed.toFixed(1)}x`;
+      if (readout) readout.textContent = `${val.toFixed(1)}x`;
       persist();
     });
   }
@@ -1071,10 +1669,57 @@ function bindDynamicInputs() {
   }
 }
 
+function bindMetronomeInputs(root) {
+  const bpmSlider = root.querySelector('#metro-bpm-slider');
+  if (bpmSlider) {
+    bpmSlider.addEventListener('input', (e) => {
+      state.metroBpm = Number(e.target.value);
+      metronome.configure({ bpm: state.metroBpm });
+      const valEl = root.querySelector('#metro-bpm-val');
+      if (valEl) valEl.textContent = String(state.metroBpm);
+    });
+  }
+
+  const volSlider = root.querySelector('#metro-vol-slider');
+  if (volSlider) {
+    volSlider.addEventListener('input', (e) => {
+      const pct = Number(e.target.value);
+      state.data.settings.metronomeVolume = pct / 100;
+      metronome.configure({ volume: state.data.settings.metronomeVolume });
+      const lbl = root.querySelector('#metro-vol-label');
+      if (lbl) lbl.textContent = `${pct}%`;
+      persist();
+    });
+  }
+
+  const accCheck = root.querySelector('#metro-accent-check');
+  if (accCheck) {
+    accCheck.addEventListener('change', async (e) => {
+      state.data.settings.metronomeAccent = e.target.checked;
+      metronome.configure({ accentFirst: e.target.checked });
+      await persist();
+      if (!modalRoot.innerHTML) render();
+    });
+  }
+
+  const silentCheck = root.querySelector('#metro-silent-check');
+  if (silentCheck) {
+    silentCheck.addEventListener('change', async (e) => {
+      state.data.settings.metronomeSilent = e.target.checked;
+      metronome.configure({ silent: e.target.checked });
+      await persist();
+      const vs = root.querySelector('#metro-vol-slider');
+      if (vs) vs.disabled = e.target.checked;
+    });
+  }
+}
+
 // ============================================================================
-// Modais (Cadastro/Edição, Importação, Diagrama, Seletor de Tom, Repertórios, Backup)
+// Modais (Acorde, Tom+Capo, Editor+Exclusão, Importação c/ Prévia, Duplicidade,
+// Anotações, Metrônomo rápido, PDF BoldUp, Compartilhar, Ritmos, Backup)
 // ============================================================================
 function closeModal() {
+  state.isEditingSong = false;
   modalRoot.innerHTML = '';
 }
 
@@ -1100,10 +1745,10 @@ function openModal(html, onReady) {
 }
 
 /**
- * Modal de Diagrama de Acorde (com seletor de posições/voicings)
+ * Modal de Diagrama de Acorde (diferenciando afinação padrão vs afinações alternativas)
  */
-function openChordModal(chordName) {
-  const info = lookupChord(chordName);
+function openChordModal(chordName, tuningId = 'standard', customNotes = null) {
+  const info = lookupChordForTuning(chordName, tuningId, customNotes);
   let voicingIdx = 0;
 
   const renderInner = () => {
@@ -1119,19 +1764,43 @@ function openChordModal(chordName) {
       `;
     }
 
+    if (!info.tuningCompatible) {
+      const preset = getTuningPreset(tuningId, customNotes);
+      return `
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title" style="font-family:var(--font-mono); font-size:20px;">${escapeHtml(info.name)}</h2>
+            <div style="font-size:12px; color:var(--accent-chord); margin-top:2px;">Afinação ${escapeHtml(preset.shortName)}</div>
+          </div>
+          <button class="icon-btn" data-close-modal aria-label="Fechar">${ICONS.x}</button>
+        </div>
+        <div class="modal-body" style="text-align:center; padding: 22px 16px;">
+          <div class="alert-box is-danger" style="text-align:left;">
+            <strong>Diagrama indisponível para ${escapeHtml(preset.name)}.</strong><br/>
+            Para evitar posições incorretas, o BoldUp Cifras não exibe diagramas da afinação padrão como se fossem válidos para esta afinação alternativa.
+          </div>
+          ${info.standardReference ? `
+            <button class="btn btn-secondary btn-sm" id="btn-show-std-ref">Ver referência em Afinação Padrão (apenas consulta)</button>
+          ` : ''}
+        </div>
+      `;
+    }
+
     const voicing = info.voicings[voicingIdx] || info.voicings[0];
+    const preset = getTuningPreset(info.tuningId, customNotes);
     return `
       <div class="modal-header">
         <div>
           <h2 class="modal-title" style="font-family:var(--font-mono); font-size:20px;">${escapeHtml(info.name)}</h2>
           <div style="font-size:12px; color:var(--text-secondary); margin-top:2px;">
-            ${escapeHtml(info.label)}${info.approximate ? ` • Diagrama base: ${escapeHtml(info.matchedName)}` : ''}
+            ${escapeHtml(info.label)} • ${escapeHtml(preset.shortName)}${info.approximate ? ` • Base: ${escapeHtml(info.matchedName)}` : ''}
           </div>
         </div>
         <button class="icon-btn" data-close-modal aria-label="Fechar">${ICONS.x}</button>
       </div>
       <div class="modal-body" style="text-align:center;">
-        ${renderChordSVG(voicing, { large: true })}
+        ${info.transposedTuningNote ? `<div class="alert-box" style="text-align:left;">${escapeHtml(info.transposedTuningNote)}</div>` : ''}
+        ${renderChordSVG(voicing, { large: true, stringLabels: info.stringLabels })}
         <div style="font-size:13px; color:var(--text-secondary); margin-top:8px;">
           ${escapeHtml(voicing.name)}
         </div>
@@ -1156,6 +1825,10 @@ function openChordModal(chordName) {
           mount();
         });
       });
+      const stdBtn = root.querySelector('#btn-show-std-ref');
+      if (stdBtn) {
+        stdBtn.addEventListener('click', () => openChordModal(chordName, 'standard'));
+      }
     });
   };
 
@@ -1163,88 +1836,263 @@ function openChordModal(chordName) {
 }
 
 /**
- * Modal Seletor de Tom (com opção de salvar transposição permanentemente)
+ * Modal Tom Preferido & Capotraste (0–12) sem dupla transposição
  */
-function openKeyPickerModal() {
+function openKeyAndCapoModal() {
   const song = getSongById(state.activeSongId);
   if (!song) return;
-  const currentKey = transposeKey(song.key || 'C', state.transposeSteps, state.data.settings.accidentalMode);
+
+  const accMode = state.data.settings.accidentalMode;
   const isMinor = (song.key || '').endsWith('m');
   const keysList = isMinor ? KEY_PICKER_MINOR : KEY_PICKER_MAJOR;
 
-  openModal(`
-    <div class="modal-header">
-      <div>
-        <h2 class="modal-title">Escolher Tonalidade</h2>
-        <div style="font-size:12px; color:var(--text-secondary);">Tom original: ${escapeHtml(song.key || 'C')} • Atual: ${escapeHtml(currentKey)}</div>
-      </div>
-      <button class="icon-btn" data-close-modal aria-label="Fechar">${ICONS.x}</button>
-    </div>
-    <div class="modal-body">
-      <div class="key-grid">
-        ${keysList.map((k) => `
-          <button class="key-cell ${k === currentKey ? 'is-active' : ''}" data-pick-key="${escapeHtml(k)}">${escapeHtml(k)}</button>
-        `).join('')}
-      </div>
-      ${state.transposeSteps !== 0 ? `
-        <div style="margin-top: 16px; display:flex; flex-direction:column; gap:8px;">
-          <button class="btn btn-primary btn-block" id="btn-save-transposed-key">
-            Salvar música permanentemente em ${escapeHtml(currentKey)}
-          </button>
-          <button class="btn btn-secondary btn-block" id="btn-modal-reset-key">
-            Voltar ao tom original (${escapeHtml(song.key || 'C')})
-          </button>
-        </div>
-      ` : ''}
-    </div>
-  `, (root) => {
-    root.querySelectorAll('[data-pick-key]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const picked = btn.dataset.pickKey;
-        state.transposeSteps = getSemitoneDiff(song.key || 'C', picked);
-        closeModal();
-        render();
-      });
+  const renderModal = () => {
+    const capoState = computeCapoState({
+      originalKey: song.key || 'C',
+      soundingOffset: state.soundingOffset,
+      capo: song.capo || 0,
+      accidentalMode: accMode
     });
 
-    const saveBtn = root.querySelector('#btn-save-transposed-key');
-    if (saveBtn) {
-      saveBtn.addEventListener('click', async () => {
-        const nextKey = transposeKey(song.key || 'C', state.transposeSteps, state.data.settings.accidentalMode);
-        song.content = transposeContent(song.content, state.transposeSteps, nextKey, state.data.settings.accidentalMode);
-        song.key = nextKey;
-        song.updatedAt = new Date().toISOString();
-        state.transposeSteps = 0;
-        await persist();
-        closeModal();
-        render();
-        showToast(`Tom salvo permanentemente em ${nextKey}`);
-      });
-    }
+    openModal(`
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title">Tonalidade & Capotraste</h2>
+          <div style="font-size:12px; color:var(--text-secondary);">Altere o capotraste mantendo o tom sonoro desejado</div>
+        </div>
+        <button class="icon-btn" data-close-modal aria-label="Fechar">${ICONS.x}</button>
+      </div>
+      <div class="modal-body">
+        <div class="capo-summary-grid">
+          <div class="capo-stat">
+            <span>Tom original</span>
+            <strong>${escapeHtml(capoState.originalKey)}</strong>
+          </div>
+          <div class="capo-stat is-highlight">
+            <span>Tom sonoro</span>
+            <strong>${escapeHtml(capoState.soundingKey)}</strong>
+          </div>
+          <div class="capo-stat">
+            <span>Acordes (fôrma)</span>
+            <strong>${escapeHtml(capoState.playedKey)}</strong>
+          </div>
+        </div>
 
-    const resetBtn = root.querySelector('#btn-modal-reset-key');
-    if (resetBtn) {
-      resetBtn.addEventListener('click', () => {
-        state.transposeSteps = 0;
-        closeModal();
-        render();
+        <div class="field" style="margin-bottom:14px;">
+          <label class="field-label">Capotraste (Casa 0 a 12) — Atual: <strong>${capoState.capo === 0 ? 'Sem capo' : `${capoState.capo}ª casa`}</strong></label>
+          <div class="capo-frets-grid">
+            ${Array.from({ length: 13 }, (_, fret) => `
+              <button type="button" class="capo-fret-btn ${capoState.capo === fret ? 'is-active' : ''}" data-pick-capo="${fret}">${fret === 0 ? '0' : `${fret}ª`}</button>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="field" style="margin-bottom:14px;">
+          <label class="field-label">Tonalidade sonora desejada</label>
+          <div class="key-grid">
+            ${keysList.map((k) => `
+              <button type="button" class="key-cell ${keysAreEquivalent(k, capoState.soundingKey) ? 'is-active' : ''}" data-pick-key="${escapeHtml(k)}">${escapeHtml(k)}</button>
+            `).join('')}
+          </div>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          <button type="button" class="btn btn-primary btn-block" id="btn-save-preferred-key">
+            Salvar "${escapeHtml(capoState.soundingKey)}" como tom preferido desta música
+          </button>
+          ${(state.soundingOffset !== 0 || song.preferredKey || song.capo > 0) ? `
+            <button type="button" class="btn btn-secondary btn-block" id="btn-restore-original-key">
+              Restaurar tom original (${escapeHtml(capoState.originalKey)}) e remover capo
+            </button>
+          ` : ''}
+        </div>
+      </div>
+    `, (root) => {
+      root.querySelectorAll('[data-pick-capo]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          song.capo = Number(btn.dataset.pickCapo);
+          song.updatedAt = new Date().toISOString();
+          await persist();
+          render();
+          renderModal();
+        });
       });
+
+      root.querySelectorAll('[data-pick-key]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const picked = btn.dataset.pickKey;
+          state.soundingOffset = getSemitoneDiff(song.key || 'C', picked);
+          render();
+          renderModal();
+        });
+      });
+
+      const savePrefBtn = root.querySelector('#btn-save-preferred-key');
+      if (savePrefBtn) {
+        savePrefBtn.addEventListener('click', async () => {
+          const latest = computeCapoState({
+            originalKey: song.key || 'C',
+            soundingOffset: state.soundingOffset,
+            capo: song.capo || 0,
+            accidentalMode: accMode
+          });
+          song.preferredKey = latest.soundingKey;
+          song.updatedAt = new Date().toISOString();
+          await persist();
+          closeModal();
+          render();
+          showToast(`Tom preferido salvo em ${latest.soundingKey} (original ${song.key} preservado)`);
+        });
+      }
+
+      const resetBtn = root.querySelector('#btn-restore-original-key');
+      if (resetBtn) {
+        resetBtn.addEventListener('click', async () => {
+          song.preferredKey = '';
+          song.capo = 0;
+          state.soundingOffset = 0;
+          song.updatedAt = new Date().toISOString();
+          await persist();
+          closeModal();
+          render();
+          showToast(`Restaurado para o tom original (${song.key})`);
+        });
+      }
+    });
+  };
+
+  renderModal();
+}
+
+/**
+ * Modal de Confirmação para Exclusão de Música (move para Lixeira)
+ */
+function confirmMoveSongToTrash(song, { onAfterDelete = null } = {}) {
+  openConfirmModal({
+    title: 'Mover cifra para a lixeira',
+    message: `Deseja mover "${song.title}" para a lixeira? Ela será removida dos favoritos e repertórios ativos, mas poderá ser restaurada depois nos Ajustes.`,
+    confirmLabel: 'Mover para lixeira',
+    danger: true,
+    onConfirm: async () => {
+      const res = moveSongToTrash(state.data, song.id);
+      state.data = res.data;
+      await persist();
+      if (state.activeSongId === song.id) {
+        closeSong();
+      } else {
+        render();
+      }
+      if (onAfterDelete) onAfterDelete();
+      showToast(`"${song.title}" movida para a lixeira`);
     }
   });
 }
 
 /**
- * Modal Criar / Editar Música
+ * Modal de Resolução de Duplicidade (nunca sobrescreve automaticamente)
+ */
+function openDuplicateResolutionModal(existingSong, candidatePayload) {
+  openModal(`
+    <div class="modal-header">
+      <div>
+        <h2 class="modal-title">Possível música duplicada</h2>
+        <div style="font-size:12px; color:var(--text-secondary);">Já existe uma cifra com título e artista equivalentes</div>
+      </div>
+      <button class="icon-btn" data-close-modal aria-label="Fechar">${ICONS.x}</button>
+    </div>
+    <div class="modal-body">
+      <div class="alert-box">
+        <strong>Cifra já cadastrada:</strong><br/>
+        ${escapeHtml(existingSong.title)} — ${escapeHtml(existingSong.artist)} (Tom ${escapeHtml(existingSong.key || 'C')})
+      </div>
+      <div class="action-sheet-list">
+        <button class="action-sheet-item" id="btn-dup-open">
+          ${ICONS.music} <span>Abrir a cifra existente</span>
+        </button>
+        <button class="action-sheet-item" id="btn-dup-alt">
+          ${ICONS.copy} <span>Salvar como versão alternativa</span>
+          <span class="action-sheet-sub">"${escapeHtml(candidatePayload.title)} (Versão 2)"</span>
+        </button>
+        <button class="action-sheet-item is-danger" id="btn-dup-replace">
+          ${ICONS.refresh} <span>Substituir a cifra existente</span>
+          <span class="action-sheet-sub">Pede confirmação</span>
+        </button>
+        <button class="action-sheet-item" data-close-modal>
+          ${ICONS.x} <span>Cancelar</span>
+        </button>
+      </div>
+    </div>
+  `, (root) => {
+    root.querySelector('#btn-dup-open').addEventListener('click', () => {
+      closeModal();
+      openSong(existingSong.id);
+    });
+
+    root.querySelector('#btn-dup-alt').addEventListener('click', async () => {
+      const now = new Date().toISOString();
+      const newSong = normalizeSong({
+        ...candidatePayload,
+        id: generateId('song'),
+        title: `${candidatePayload.title} (Versão 2)`,
+        favorite: false,
+        createdAt: now,
+        updatedAt: now
+      });
+      state.data.songs.unshift(newSong);
+      await persist();
+      closeModal();
+      openSong(newSong.id);
+      showToast('Versão alternativa salva');
+    });
+
+    root.querySelector('#btn-dup-replace').addEventListener('click', () => {
+      openConfirmModal({
+        title: 'Confirmar substituição',
+        message: `Substituir o conteúdo de "${existingSong.title}" pela nova versão? Favorito e vínculos de repertório serão mantidos.`,
+        confirmLabel: 'Substituir cifra',
+        danger: true,
+        onConfirm: async () => {
+          Object.assign(existingSong, normalizeSong({
+            ...existingSong,
+            ...candidatePayload,
+            id: existingSong.id,
+            favorite: existingSong.favorite,
+            createdAt: existingSong.createdAt,
+            updatedAt: new Date().toISOString()
+          }));
+          await persist();
+          openSong(existingSong.id);
+          showToast('Cifra substituída com sucesso');
+        }
+      });
+    });
+  });
+}
+
+/**
+ * Modal Criar / Editar Música (com botão vermelho de exclusão + metadados V0.2.0)
  */
 function openSongEditorModal(existingSong = null, prefill = null) {
   const isEdit = Boolean(existingSong);
-  const initial = existingSong || prefill || {
+  state.isEditingSong = true;
+
+  const initial = normalizeSong(existingSong || prefill || {
     title: '',
     artist: '',
+    composer: '',
     genre: '',
     key: 'G',
+    tuning: 'standard',
+    capo: 0,
+    bpm: null,
+    timeSignature: '4/4',
+    rhythmId: '',
+    youtubeUrl: '',
+    notes: '',
     content: ''
-  };
+  });
+
+  const rhythms = state.data.rhythms || [];
 
   openModal(`
     <div class="modal-header">
@@ -1259,40 +2107,101 @@ function openSongEditorModal(existingSong = null, prefill = null) {
           </button>
         </div>
       ` : ''}
+      ${prefill && prefill.removedNoiseCount > 0 ? `
+        <div class="alert-box">
+          <strong>Prévia editável pronta:</strong> ${prefill.removedNoiseCount} ${prefill.removedNoiseCount === 1 ? 'linha irrelevante removida' : 'linhas irrelevantes removidas'} com segurança. Revise os dados antes de confirmar.
+        </div>
+      ` : ''}
+
       <div class="form-grid">
         <div class="field">
           <label class="field-label" for="field-song-title">Título *</label>
-          <input class="input" id="field-song-title" name="title" required placeholder="Ex: Horizonte de Estrada" value="${escapeHtml(initial.title)}" />
+          <input class="input" id="field-song-title" name="title" required placeholder="Ex: Horizonte de Estrada" value="${escapeHtml(initial.title === 'Sem título' && !isEdit && !prefill?.title ? '' : initial.title)}" />
         </div>
 
         <div class="form-grid form-grid-2">
           <div class="field">
             <label class="field-label" for="field-song-artist">Artista *</label>
-            <input class="input" id="field-song-artist" name="artist" required placeholder="Ex: BoldUp Original" value="${escapeHtml(initial.artist)}" />
+            <input class="input" id="field-song-artist" name="artist" required placeholder="Ex: BoldUp Original" value="${escapeHtml(initial.artist === 'Artista desconhecido' && !isEdit && !prefill?.artist ? '' : initial.artist)}" />
           </div>
           <div class="field">
+            <label class="field-label" for="field-song-composer">Compositor (opcional)</label>
+            <input class="input" id="field-song-composer" name="composer" placeholder="Ex: Nome do compositor" value="${escapeHtml(initial.composer)}" />
+          </div>
+        </div>
+
+        <div class="form-grid form-grid-2">
+          <div class="field">
             <label class="field-label" for="field-song-genre">Gênero</label>
-            <input class="input" id="field-song-genre" name="genre" placeholder="Ex: MPB, Folk, Rock" value="${escapeHtml(initial.genre)}" />
+            <input class="input" id="field-song-genre" name="genre" placeholder="Ex: MPB, Folk, Adoração" value="${escapeHtml(initial.genre === 'Geral' && !isEdit && !prefill?.genre ? '' : initial.genre)}" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="field-song-key">
+              <span>Tom original</span>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-auto-detect-key" style="min-height:22px; padding:0 6px; font-size:11px; color:var(--accent-chord);">
+                Detectar
+              </button>
+            </label>
+            <select class="select" id="field-song-key" name="key">
+              ${ALL_KEYS.map((k) => `<option value="${k}" ${k === (initial.key || 'G') ? 'selected' : ''}>${k}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+
+        <div class="form-grid form-grid-2">
+          <div class="field">
+            <label class="field-label" for="field-song-tuning">Afinação</label>
+            <select class="select" id="field-song-tuning" name="tuning">
+              ${TUNING_PRESETS.map((t) => `<option value="${t.id}" ${t.id === initial.tuning ? 'selected' : ''}>${escapeHtml(t.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="field-song-capo">Capotraste (casa 0–12)</label>
+            <select class="select" id="field-song-capo" name="capo">
+              ${Array.from({ length: 13 }, (_, n) => `<option value="${n}" ${n === (initial.capo || 0) ? 'selected' : ''}>${n === 0 ? 'Sem capotraste (0)' : `${n}ª casa`}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+
+        <div class="form-grid form-grid-2">
+          <div class="field">
+            <label class="field-label" for="field-song-bpm">BPM (30–300, opcional)</label>
+            <input class="input" type="number" min="30" max="300" id="field-song-bpm" name="bpm" placeholder="Ex: 84" value="${initial.bpm ?? ''}" />
+          </div>
+          <div class="field">
+            <label class="field-label" for="field-song-rhythm">Batida / Ritmo</label>
+            <select class="select" id="field-song-rhythm" name="rhythmId">
+              <option value="">Nenhum padrão associado</option>
+              ${rhythms.map((r) => `<option value="${escapeHtml(r.id)}" ${r.id === initial.rhythmId ? 'selected' : ''}>${escapeHtml(r.name)} (${escapeHtml(r.timeSignature)})</option>`).join('')}
+            </select>
           </div>
         </div>
 
         <div class="field">
-          <label class="field-label" for="field-song-key">
-            <span>Tonalidade</span>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-auto-detect-key" style="min-height:26px; padding:0 8px; font-size:11px; color:var(--accent-chord);">
-              Detectar pela cifra
-            </button>
-          </label>
-          <select class="select" id="field-song-key" name="key">
-            ${ALL_KEYS.map((k) => `<option value="${k}" ${k === (initial.key || 'G') ? 'selected' : ''}>${k}</option>`).join('')}
-          </select>
+          <label class="field-label" for="field-song-youtube">Link do YouTube / referência (opcional)</label>
+          <input class="input" type="url" id="field-song-youtube" name="youtubeUrl" placeholder="https://www.youtube.com/watch?v=..." value="${escapeHtml(initial.youtubeUrl)}" />
+          <span class="field-hint">Abre externamente no YouTube ou navegador. Requer conexão com a internet.</span>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="field-song-notes">Anotações pessoais (opcional)</label>
+          <textarea class="textarea" style="min-height:76px; font-family:var(--font-sans);" id="field-song-notes" name="notes" placeholder="Entradas, pausas, solos, dinâmicas de ensaio...">${escapeHtml(initial.notes)}</textarea>
         </div>
 
         <div class="field">
           <label class="field-label" for="field-song-content">Cifra e Letra *</label>
-          <textarea class="textarea" id="field-song-content" name="content" required placeholder="[Verso 1]&#10;G             D/F#&#10;Escreva os acordes na linha acima&#10;Em7           Cadd9&#10;Ou cole em formato ChordPro [G]Letra...">${escapeHtml(initial.content)}</textarea>
-          <span class="field-hint">Dica: se você colar ChordPro (com [G] inline), o app converte automaticamente ao salvar.</span>
+          <textarea class="textarea" id="field-song-content" name="content" required placeholder="[Intro] Am7 G F Dm E&#10;&#10;[Verso 1]&#10;G             D/F#&#10;Escreva os acordes na linha acima">${escapeHtml(initial.content)}</textarea>
+          <span class="field-hint">Alinhamento horizontal e tablaturas são preservados integralmente.</span>
         </div>
+
+        ${isEdit ? `
+          <div style="margin-top:6px; padding-top:14px; border-top:1px solid var(--border-subtle); display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+            <span style="font-size:12px; color:var(--text-muted);">Mover esta música para a lixeira</span>
+            <button type="button" class="btn btn-danger btn-sm" id="btn-editor-delete-song">
+              ${ICONS.trash} Excluir música
+            </button>
+          </div>
+        ` : ''}
       </div>
     </form>
     <div class="modal-footer">
@@ -1305,6 +2214,13 @@ function openSongEditorModal(existingSong = null, prefill = null) {
     const switchBtn = root.querySelector('#btn-switch-to-import');
     if (switchBtn) {
       switchBtn.addEventListener('click', () => openImportModal());
+    }
+
+    const delBtn = root.querySelector('#btn-editor-delete-song');
+    if (delBtn && isEdit) {
+      delBtn.addEventListener('click', () => {
+        confirmMoveSongToTrash(existingSong);
+      });
     }
 
     const detectBtn = root.querySelector('#btn-auto-detect-key');
@@ -1327,48 +2243,74 @@ function openSongEditorModal(existingSong = null, prefill = null) {
       e.preventDefault();
       const title = root.querySelector('#field-song-title').value.trim();
       const artist = root.querySelector('#field-song-artist').value.trim();
+      const composer = root.querySelector('#field-song-composer').value.trim();
       const genre = root.querySelector('#field-song-genre').value.trim() || 'Geral';
       let key = root.querySelector('#field-song-key').value;
+      const tuning = root.querySelector('#field-song-tuning').value;
+      const capo = Number(root.querySelector('#field-song-capo').value) || 0;
+      const bpmRaw = root.querySelector('#field-song-bpm').value.trim();
+      const bpm = bpmRaw ? Math.max(30, Math.min(300, parseInt(bpmRaw, 10))) : null;
+      const rhythmId = root.querySelector('#field-song-rhythm').value;
+      const youtubeUrl = sanitizeExternalUrl(root.querySelector('#field-song-youtube').value);
+      const notes = root.querySelector('#field-song-notes').value;
       let content = root.querySelector('#field-song-content').value;
 
       if (!title || !content.trim()) return;
 
-      // Converte automaticamente se o usuário colou ChordPro no campo da cifra
       if (isChordProFormat(content)) {
         const parsed = parseChordPro(content);
         content = parsed.content;
         if (!key && parsed.key) key = parsed.key;
       }
 
+      const payload = {
+        title,
+        artist: artist || 'Artista desconhecido',
+        composer,
+        genre,
+        key,
+        tuning,
+        capo,
+        bpm,
+        rhythmId,
+        youtubeUrl,
+        notes,
+        content
+      };
+
       const now = new Date().toISOString();
       if (isEdit) {
-        existingSong.title = title;
-        existingSong.artist = artist || 'Artista desconhecido';
-        existingSong.genre = genre;
-        existingSong.key = key;
-        existingSong.content = content;
-        existingSong.updatedAt = now;
-        state.transposeSteps = 0;
+        Object.assign(existingSong, normalizeSong({
+          ...existingSong,
+          ...payload,
+          id: existingSong.id,
+          favorite: existingSong.favorite,
+          createdAt: existingSong.createdAt,
+          updatedAt: now
+        }));
         await persist();
         closeModal();
         render();
         showToast('Música atualizada');
       } else {
-        const newSong = {
+        // Verifica duplicidade antes de criar nova música
+        const dups = findDuplicateSongs(state.data.songs, payload.title, payload.artist);
+        if (dups.length > 0) {
+          openDuplicateResolutionModal(dups[0], payload);
+          return;
+        }
+
+        const newSong = normalizeSong({
+          ...payload,
           id: generateId('song'),
-          title,
-          artist: artist || 'Artista desconhecido',
-          genre,
-          key,
-          content,
           favorite: false,
           createdAt: now,
           updatedAt: now
-        };
+        });
         state.data.songs.unshift(newSong);
         await persist();
         closeModal();
-        openSong(newSong.id);
+        await openSong(newSong.id);
         showToast('Música cadastrada com sucesso');
       }
     });
@@ -1376,7 +2318,7 @@ function openSongEditorModal(existingSong = null, prefill = null) {
 }
 
 /**
- * Modal de Importação (Texto simples ou ChordPro — colar ou carregar arquivo)
+ * Modal de Importação Inteligente (Texto, Web ou ChordPro -> Prévia editável)
  */
 function openImportModal() {
   openModal(`
@@ -1393,19 +2335,19 @@ function openImportModal() {
 
         <div class="field">
           <label class="field-label" for="import-raw-text">
-            <span>Ou cole o conteúdo abaixo</span>
+            <span>Ou cole a cifra copiada abaixo</span>
             <button type="button" class="btn btn-ghost btn-sm" id="btn-insert-chordpro-sample" style="min-height:24px; padding:0 8px; font-size:11px; color:var(--accent-chord);">
               Exemplo ChordPro
             </button>
           </label>
-          <textarea class="textarea" id="import-raw-text" placeholder="{title: Minha Canção}&#10;{artist: Meu Nome}&#10;{key: G}&#10;&#10;[G]Quando o [D/F#]dia [Em7]clarear..."></textarea>
-          <span class="field-hint">Detecta automaticamente formato ChordPro ({title}, [Acorde]Letra) ou cifra em texto simples.</span>
+          <textarea class="textarea" id="import-raw-text" placeholder="Cole cifras de texto, páginas web ou ChordPro...&#10;&#10;Exemplo:&#10;Título - Artista&#10;Tom: G&#10;[Intro] Am7 G F Dm E"></textarea>
+          <span class="field-hint">Limpeza automática segura: identifica título, artista, compositor, tom, afinação, capo e BPM preservando acordes, alinhamento e tablaturas. Você revisará a prévia antes de salvar.</span>
         </div>
       </div>
     </div>
     <div class="modal-footer">
       <button type="button" class="btn btn-ghost" data-close-modal>Cancelar</button>
-      <button type="button" class="btn btn-primary" id="btn-process-import">Analisar e Revisar</button>
+      <button type="button" class="btn btn-primary" id="btn-process-import">Limpar e Abrir Prévia</button>
     </div>
   `, (root) => {
     const fileInput = root.querySelector('#import-file-input');
@@ -1422,14 +2364,17 @@ function openImportModal() {
     root.querySelector('#btn-insert-chordpro-sample').addEventListener('click', () => {
       textArea.value = `{title: Acorde da Manhã}
 {artist: Exemplo ChordPro}
+{composer: BoldUp Didático}
 {meta: genre Acústico}
 {key: D}
+{capo: 2}
+{tempo: 88}
+
+[Intro] D A Bm G
 
 {comment: Verso 1}
 [D]Acorda cedo com o [A]som do violão
-[Bm]Trazendo calma para o [G]meu coração
-[D]Cada compasso abre um [A]novo lugar
-[G]Pra melodia livre [A7]ecoar [D]no ar`;
+[Bm]Trazendo calma para o [G]meu coração`;
     });
 
     root.querySelector('#btn-process-import').addEventListener('click', () => {
@@ -1438,20 +2383,568 @@ function openImportModal() {
         showToast('Cole uma cifra ou selecione um arquivo primeiro.');
         return;
       }
-      const parsed = isChordProFormat(raw) ? parseChordPro(raw) : parsePlainTextCifra(raw);
+      const parsed = smartImportCifra(raw);
       openSongEditorModal(null, {
         title: parsed.title || '',
         artist: parsed.artist || '',
+        composer: parsed.composer || '',
         genre: parsed.genre || 'Acústico',
         key: ALL_KEYS.includes(parsed.key) ? parsed.key : 'C',
-        content: parsed.content
+        tuning: parsed.tuning || 'standard',
+        capo: parsed.capo || 0,
+        bpm: parsed.bpm || null,
+        content: parsed.content,
+        removedNoiseCount: parsed.removedNoiseCount || 0
       });
     });
   });
 }
 
 /**
- * Modal de Repertório (Criar / Editar)
+ * Menu Contextual de Ações da Música (mantém tela principal limpa)
+ */
+function openSongActionMenu(song) {
+  openModal(`
+    <div class="modal-header">
+      <div>
+        <h2 class="modal-title">${escapeHtml(song.title)}</h2>
+        <div style="font-size:12px; color:var(--text-secondary);">Ações da cifra</div>
+      </div>
+      <button class="icon-btn" data-close-modal aria-label="Fechar">${ICONS.x}</button>
+    </div>
+    <div class="modal-body">
+      <div class="action-sheet-list">
+        <button class="action-sheet-item" id="menu-act-notes">
+          ${ICONS.note} <span>Anotações pessoais</span>
+          <span class="action-sheet-sub">${song.notes?.trim() ? 'Editar' : 'Adicionar'}</span>
+        </button>
+        <button class="action-sheet-item" id="menu-act-pdf">
+          ${ICONS.pdf} <span>Exportar PDF BoldUp (A4)</span>
+          <span class="action-sheet-sub">Offline</span>
+        </button>
+        <button class="action-sheet-item" id="menu-act-share">
+          ${ICONS.share} <span>Compartilhar cifra</span>
+          <span class="action-sheet-sub">Texto / TXT / ChordPro</span>
+        </button>
+        <button class="action-sheet-item" id="menu-act-duplicate">
+          ${ICONS.copy} <span>Duplicar cifra</span>
+          <span class="action-sheet-sub">Nova cópia independente</span>
+        </button>
+        <button class="action-sheet-item" id="menu-act-rep">
+          ${ICONS.folderPlus} <span>Adicionar a repertório</span>
+        </button>
+        ${song.youtubeUrl ? `
+          <a class="action-sheet-item" href="${escapeHtml(sanitizeExternalUrl(song.youtubeUrl))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">
+            ${ICONS.youtube} <span>Abrir referência no YouTube</span>
+            <span class="action-sheet-sub">Requer internet</span>
+          </a>
+        ` : ''}
+        <button class="action-sheet-item is-danger" id="menu-act-trash">
+          ${ICONS.trash} <span>Mover para a lixeira</span>
+        </button>
+      </div>
+    </div>
+  `, (root) => {
+    root.querySelector('#menu-act-notes').addEventListener('click', () => openNotesModal(song));
+    root.querySelector('#menu-act-pdf').addEventListener('click', () => openPdfExportModal(song));
+    root.querySelector('#menu-act-share').addEventListener('click', () => openShareModal(song));
+    root.querySelector('#menu-act-duplicate').addEventListener('click', () => openDuplicateSongModal(song));
+    root.querySelector('#menu-act-rep').addEventListener('click', () => openAddSongToRepModal(song));
+    root.querySelector('#menu-act-trash').addEventListener('click', () => confirmMoveSongToTrash(song));
+  });
+}
+
+/**
+ * Modal de Anotações Pessoais
+ */
+function openNotesModal(song) {
+  state.isEditingSong = true;
+  openModal(`
+    <div class="modal-header">
+      <div>
+        <h2 class="modal-title">Anotações Pessoais</h2>
+        <div style="font-size:12px; color:var(--text-secondary);">${escapeHtml(song.title)} • Independente da cifra original</div>
+      </div>
+      <button class="icon-btn" data-close-modal aria-label="Fechar">${ICONS.x}</button>
+    </div>
+    <form id="notes-form" class="modal-body">
+      <div class="field">
+        <label class="field-label" for="field-notes-only">Observações de ensaio, entradas, pausas, solos e dinâmicas</label>
+        <textarea class="textarea" style="min-height:160px; font-family:var(--font-sans);" id="field-notes-only" placeholder="Ex: Intro dedilhada 2x, pausa antes do último refrão...">${escapeHtml(song.notes || '')}</textarea>
+      </div>
+    </form>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-ghost" data-close-modal>Cancelar</button>
+      <button type="submit" form="notes-form" class="btn btn-primary">Salvar anotações</button>
+    </div>
+  `, (root) => {
+    root.querySelector('#notes-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      song.notes = root.querySelector('#field-notes-only').value;
+      song.updatedAt = new Date().toISOString();
+      await persist();
+      closeModal();
+      render();
+      showToast('Anotações salvas');
+    });
+  });
+}
+
+/**
+ * Modal Duplicar Cifra
+ */
+function openDuplicateSongModal(song) {
+  openModal(`
+    <div class="modal-header">
+      <div>
+        <h2 class="modal-title">Duplicar Cifra</h2>
+        <div style="font-size:12px; color:var(--text-secondary);">Preserva letra, acordes, metadados, anotações e ajustes musicais</div>
+      </div>
+      <button class="icon-btn" data-close-modal aria-label="Fechar">${ICONS.x}</button>
+    </div>
+    <form id="dup-song-form" class="modal-body">
+      <div class="field">
+        <label class="field-label" for="field-dup-title">Título da cópia *</label>
+        <input class="input" id="field-dup-title" required value="${escapeHtml(song.title)} (Cópia)" />
+      </div>
+    </form>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-ghost" data-close-modal>Cancelar</button>
+      <button type="submit" form="dup-song-form" class="btn btn-primary">Criar cópia</button>
+    </div>
+  `, (root) => {
+    root.querySelector('#dup-song-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const copyTitle = root.querySelector('#field-dup-title').value.trim();
+      if (!copyTitle) return;
+      const now = new Date().toISOString();
+      const copy = normalizeSong({
+        ...structuredClone(song),
+        id: generateId('song'),
+        title: copyTitle,
+        favorite: false,
+        createdAt: now,
+        updatedAt: now
+      });
+      state.data.songs.unshift(copy);
+      await persist();
+      closeModal();
+      await openSong(copy.id);
+      showToast('Cópia criada sem alterar a original');
+    });
+  });
+}
+
+/**
+ * Modal Metrônomo Rápido da Música (com botão explícito para salvar BPM na música)
+ */
+function openSongMetronomeModal(song) {
+  if (song.bpm) state.metroBpm = song.bpm;
+  if (song.timeSignature) state.metroTimeSig = song.timeSignature;
+
+  const renderInner = () => {
+    openModal(`
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title">Metrônomo — ${escapeHtml(song.title)}</h2>
+          <div style="font-size:12px; color:var(--text-secondary);">BPM salvo: ${song.bpm ? `${song.bpm} BPM` : 'não definido'}</div>
+        </div>
+        <button class="icon-btn" data-close-modal aria-label="Fechar">${ICONS.x}</button>
+      </div>
+      <div class="modal-body">
+        ${renderMetronomePanel(state, { compact: true, song })}
+      </div>
+    `, (root) => {
+      bindMetronomeInputs(root);
+      root.addEventListener('click', async (e) => {
+        const el = e.target.closest('[data-action],[data-metro-sig],[data-metro-sub]');
+        if (!el) return;
+
+        if (el.dataset.metroSig) {
+          state.metroTimeSig = el.dataset.metroSig;
+          metronome.configure({ timeSignature: state.metroTimeSig });
+          renderInner();
+          return;
+        }
+        if (el.dataset.metroSub) {
+          state.metroSubdivision = Number(el.dataset.metroSub);
+          metronome.configure({ subdivision: state.metroSubdivision });
+          renderInner();
+          return;
+        }
+        const act = el.dataset.action;
+        if (act === 'toggle-metronome') {
+          await toggleMetronome();
+        } else if (act === 'metro-bpm-step') {
+          state.metroBpm = Math.max(30, Math.min(300, state.metroBpm + Number(el.dataset.delta)));
+          metronome.configure({ bpm: state.metroBpm });
+          renderInner();
+        } else if (act === 'metro-tap') {
+          const tapped = tapTempo.tap();
+          if (tapped) {
+            state.metroBpm = tapped;
+            metronome.configure({ bpm: tapped });
+            renderInner();
+          }
+        } else if (act === 'save-song-bpm') {
+          song.bpm = state.metroBpm;
+          song.timeSignature = state.metroTimeSig;
+          song.updatedAt = new Date().toISOString();
+          await persist();
+          render();
+          showToast(`BPM (${song.bpm}) salvo na música`);
+          renderInner();
+        }
+      });
+    });
+  };
+
+  renderInner();
+}
+
+/**
+ * Modal de Exportação de PDF Personalizado BoldUp (A4, 1–2 colunas, offline)
+ */
+function openPdfExportModal(song) {
+  const opts = {
+    ...DEFAULT_PDF_OPTIONS,
+    accidentalMode: state.data.settings.accidentalMode
+  };
+  const rhythm = song.rhythmId ? getRhythmById(song.rhythmId) : null;
+
+  const getHtml = () => buildBoldUpPdfHtml(song, opts, {
+    rhythm,
+    activeSoundingOffset: state.soundingOffset
+  });
+
+  const renderPdfModal = () => {
+    const html = getHtml();
+    openModal(`
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title">Exportar PDF BoldUp (A4)</h2>
+          <div style="font-size:12px; color:var(--text-secondary);">Processamento 100% local e offline</div>
+        </div>
+        <button class="icon-btn" data-close-modal aria-label="Fechar">${ICONS.x}</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid">
+          <div class="form-grid form-grid-2">
+            <div class="field">
+              <label class="field-label">Orientação (A4)</label>
+              <div class="segmented">
+                <button type="button" class="${opts.orientation === 'portrait' ? 'is-active' : ''}" data-pdf-opt="orientation" data-val="portrait">Retrato</button>
+                <button type="button" class="${opts.orientation === 'landscape' ? 'is-active' : ''}" data-pdf-opt="orientation" data-val="landscape">Paisagem</button>
+              </div>
+            </div>
+            <div class="field">
+              <label class="field-label">Colunas</label>
+              <div class="segmented">
+                <button type="button" class="${opts.columns === 1 ? 'is-active' : ''}" data-pdf-opt="columns" data-val="1">1 coluna</button>
+                <button type="button" class="${opts.columns === 2 ? 'is-active' : ''}" data-pdf-opt="columns" data-val="2">2 colunas</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-grid form-grid-2">
+            <div class="field">
+              <label class="field-label">Tonalidade no PDF</label>
+              <select class="select" id="pdf-key-mode">
+                <option value="current" ${opts.keyMode === 'current' ? 'selected' : ''}>Tom atual na tela</option>
+                <option value="preferred" ${opts.keyMode === 'preferred' ? 'selected' : ''}>Tom preferido (${escapeHtml(song.preferredKey || song.key)})</option>
+                <option value="original" ${opts.keyMode === 'original' ? 'selected' : ''}>Tom original (${escapeHtml(song.key)})</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="field-label">Tamanho do texto (${opts.fontSizePt}pt)</label>
+              <div class="control-group" style="width:100%; justify-content:space-between;">
+                <button type="button" class="ctrl-btn" id="pdf-font-dec">A-</button>
+                <span class="ctrl-readout is-neutral">${opts.fontSizePt}pt</span>
+                <button type="button" class="ctrl-btn" id="pdf-font-inc">A+</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="field-label">Cor dos acordes no PDF</label>
+            <div class="color-swatches">
+              ${['#D41425', '#111111', '#1D4ED8', '#047857'].map((col) => `
+                <button type="button" class="color-swatch ${opts.chordColor === col ? 'is-active' : ''}" style="background:${col};" data-pdf-color="${col}"></button>
+              `).join('')}
+            </div>
+          </div>
+
+          <div style="display:flex; flex-wrap:wrap; gap:6px;">
+            <label class="toggle-chip"><input type="checkbox" data-pdf-check="showDiagrams" ${opts.showDiagrams ? 'checked' : ''} /><span>Diagramas</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-pdf-check="showNotes" ${opts.showNotes ? 'checked' : ''} /><span>Anotações</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-pdf-check="showBpm" ${opts.showBpm ? 'checked' : ''} /><span>BPM</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-pdf-check="showRhythm" ${opts.showRhythm ? 'checked' : ''} /><span>Batida</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-pdf-check="showTabs" ${opts.showTabs ? 'checked' : ''} /><span>Tablaturas</span></label>
+            <label class="toggle-chip"><input type="checkbox" data-pdf-check="showCapo" ${opts.showCapo ? 'checked' : ''} /><span>Capotraste</span></label>
+          </div>
+
+          <iframe class="pdf-preview-frame" id="pdf-preview-frame" title="Prévia do PDF BoldUp"></iframe>
+
+          <div class="field-hint">
+            No Android (Chrome), toque em <strong>Gerar PDF / Imprimir</strong> e selecione <strong>Salvar como PDF</strong> na janela de impressão do sistema.
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="btn-download-pdf-html">${ICONS.download} Baixar HTML</button>
+        <button type="button" class="btn btn-primary" id="btn-print-pdf">${ICONS.pdf} Gerar PDF / Imprimir</button>
+      </div>
+    `, (root) => {
+      const iframe = root.querySelector('#pdf-preview-frame');
+      if (iframe) iframe.srcdoc = html;
+
+      root.querySelectorAll('[data-pdf-opt]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const k = btn.dataset.pdfOpt;
+          opts[k] = k === 'columns' ? Number(btn.dataset.val) : btn.dataset.val;
+          renderPdfModal();
+        });
+      });
+
+      root.querySelectorAll('[data-pdf-color]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          opts.chordColor = btn.dataset.pdfColor;
+          renderPdfModal();
+        });
+      });
+
+      root.querySelectorAll('[data-pdf-check]').forEach((chk) => {
+        chk.addEventListener('change', () => {
+          opts[chk.dataset.pdfCheck] = chk.checked;
+          renderPdfModal();
+        });
+      });
+
+      root.querySelector('#pdf-key-mode').addEventListener('change', (e) => {
+        opts.keyMode = e.target.value;
+        renderPdfModal();
+      });
+
+      root.querySelector('#pdf-font-dec').addEventListener('click', () => {
+        opts.fontSizePt = Math.max(9, opts.fontSizePt - 1);
+        renderPdfModal();
+      });
+
+      root.querySelector('#pdf-font-inc').addEventListener('click', () => {
+        opts.fontSizePt = Math.min(16, opts.fontSizePt + 1);
+        renderPdfModal();
+      });
+
+      root.querySelector('#btn-print-pdf').addEventListener('click', () => {
+        const res = triggerLocalPdfPrint(getHtml());
+        if (res.ok) {
+          showToast('Abrindo visualização de impressão / Salvar como PDF');
+        } else {
+          showToast('Use o botão Baixar HTML e imprima como PDF no navegador.');
+        }
+      });
+
+      root.querySelector('#btn-download-pdf-html').addEventListener('click', () => {
+        downloadTextFile(getHtml(), sanitizeFilename(song.title, 'html'), 'text/html;charset=utf-8');
+        showToast('Folha de impressão baixada (abra e salve como PDF)');
+      });
+    });
+  };
+
+  renderPdfModal();
+}
+
+/**
+ * Modal de Compartilhamento (Texto, TXT, ChordPro, PDF, Web Share API — anotações opt-in)
+ */
+function openShareModal(song) {
+  let includeNotes = false;
+  const accMode = state.data.settings.accidentalMode;
+  const capoState = computeCapoState({
+    originalKey: song.key || 'C',
+    soundingOffset: state.soundingOffset,
+    capo: song.capo || 0,
+    accidentalMode: accMode
+  });
+  const transposed = transposeContent(song.content, capoState.chordRenderSteps, capoState.playedKey, accMode);
+  const rhythm = song.rhythmId ? getRhythmById(song.rhythmId) : null;
+
+  openModal(`
+    <div class="modal-header">
+      <div>
+        <h2 class="modal-title">Compartilhar Cifra</h2>
+        <div style="font-size:12px; color:var(--text-secondary);">${escapeHtml(song.title)} • Nenhum dado privado é incluído sem sua escolha</div>
+      </div>
+      <button class="icon-btn" data-close-modal aria-label="Fechar">${ICONS.x}</button>
+    </div>
+    <div class="modal-body">
+      ${song.notes && song.notes.trim() ? `
+        <label class="toggle-chip" style="margin-bottom:12px; width:100%;">
+          <input type="checkbox" id="share-include-notes" />
+          <span>Incluir minhas anotações pessoais no compartilhamento</span>
+        </label>
+      ` : ''}
+
+      <div class="action-sheet-list">
+        <button class="action-sheet-item" id="share-native-text">
+          ${ICONS.share} <span>Compartilhar texto simples</span>
+          <span class="action-sheet-sub">Web Share / Copiar</span>
+        </button>
+        <button class="action-sheet-item" id="share-copy-text">
+          ${ICONS.copy} <span>Copiar texto simples</span>
+        </button>
+        <button class="action-sheet-item" id="share-download-txt">
+          ${ICONS.download} <span>Baixar arquivo .TXT</span>
+        </button>
+        <button class="action-sheet-item" id="share-download-cho">
+          ${ICONS.download} <span>Baixar / Compartilhar ChordPro (.cho)</span>
+        </button>
+        <button class="action-sheet-item" id="share-open-pdf">
+          ${ICONS.pdf} <span>Gerar PDF Personalizado BoldUp</span>
+        </button>
+      </div>
+    </div>
+  `, (root) => {
+    const notesChk = root.querySelector('#share-include-notes');
+    if (notesChk) {
+      notesChk.addEventListener('change', (e) => { includeNotes = e.target.checked; });
+    }
+
+    root.querySelector('#share-native-text').addEventListener('click', async () => {
+      const txt = buildPlainTextShare(song, { transposedContent: transposed, capoState, includeNotes, rhythm });
+      const res = await shareContent({ title: song.title, text: txt });
+      if (res.ok) showToast(res.method === 'clipboard' ? 'Texto copiado!' : 'Compartilhado com sucesso');
+    });
+
+    root.querySelector('#share-copy-text').addEventListener('click', async () => {
+      const txt = buildPlainTextShare(song, { transposedContent: transposed, capoState, includeNotes, rhythm });
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast('Cifra copiada em texto simples');
+      } catch {
+        downloadTextFile(txt, sanitizeFilename(song.title, 'txt'));
+        showToast('Arquivo .txt baixado');
+      }
+    });
+
+    root.querySelector('#share-download-txt').addEventListener('click', () => {
+      const txt = buildPlainTextShare(song, { transposedContent: transposed, capoState, includeNotes, rhythm });
+      downloadTextFile(txt, sanitizeFilename(song.title, 'txt'));
+      showToast('Arquivo .txt baixado');
+    });
+
+    root.querySelector('#share-download-cho').addEventListener('click', async () => {
+      const cho = buildChordProShare(song, { transposedContent: transposed, activeKey: capoState.soundingKey, includeNotes });
+      const res = await shareContent({ title: song.title, text: cho, filename: sanitizeFilename(song.title, 'cho') });
+      if (res.ok) showToast(res.method === 'download' ? 'Arquivo ChordPro baixado' : 'ChordPro compartilhado');
+    });
+
+    root.querySelector('#share-open-pdf').addEventListener('click', () => openPdfExportModal(song));
+  });
+}
+
+/**
+ * Modal Editor de Padrão Rítmico (Batidas)
+ */
+function openRhythmEditorModal(existing = null) {
+  const draft = existing
+    ? structuredClone(existing)
+    : {
+        id: generateId('rhythm'),
+        name: '',
+        timeSignature: '4/4',
+        bpm: 90,
+        steps: ['D', '-', 'D', 'U', '-', 'U', 'D', 'U'],
+        beats: ['1', 'e', '2', 'e', '3', 'e', '4', 'e'],
+        description: '',
+        isPreset: false
+      };
+
+  const mount = () => {
+    openModal(`
+      <div class="modal-header">
+        <h2 class="modal-title">${existing ? 'Editar Padrão Rítmico' : 'Novo Padrão Rítmico'}</h2>
+        <button class="icon-btn" data-close-modal aria-label="Fechar">${ICONS.x}</button>
+      </div>
+      <form id="rhythm-form" class="modal-body">
+        <div class="form-grid">
+          <div class="field">
+            <label class="field-label" for="rhythm-name">Nome do padrão *</label>
+            <input class="input" id="rhythm-name" required placeholder="Ex: Pop Dedilhado 4/4" value="${escapeHtml(draft.name)}" />
+          </div>
+          <div class="form-grid form-grid-2">
+            <div class="field">
+              <label class="field-label" for="rhythm-sig">Compasso</label>
+              <select class="select" id="rhythm-sig">
+                ${['2/4', '3/4', '4/4', '6/8'].map((ts) => `<option value="${ts}" ${draft.timeSignature === ts ? 'selected' : ''}>${ts}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label class="field-label" for="rhythm-bpm">BPM sugerido</label>
+              <input class="input" type="number" min="30" max="300" id="rhythm-bpm" value="${draft.bpm}" />
+            </div>
+          </div>
+          <div class="field">
+            <label class="field-label">Toque nos tempos para alternar (↓ Baixo → ↑ Cima → ✕ Abafada → · Pausa)</label>
+            ${renderRhythmStripHTML(draft, { interactive: true })}
+          </div>
+          <div class="field">
+            <label class="field-label" for="rhythm-desc">Observação (opcional)</label>
+            <input class="input" id="rhythm-desc" placeholder="Ex: Acentuar no tempo 2 e 4" value="${escapeHtml(draft.description)}" />
+          </div>
+        </div>
+      </form>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-close-modal>Cancelar</button>
+        <button type="submit" form="rhythm-form" class="btn btn-primary">Salvar padrão</button>
+      </div>
+    `, (root) => {
+      const syncFields = () => {
+        draft.name = root.querySelector('#rhythm-name').value;
+        draft.bpm = Math.max(30, Math.min(300, Number(root.querySelector('#rhythm-bpm').value) || 90));
+        draft.description = root.querySelector('#rhythm-desc').value;
+      };
+
+      root.querySelector('#rhythm-sig').addEventListener('change', (e) => {
+        syncFields();
+        draft.timeSignature = e.target.value;
+        const cnt = defaultStepCountForTimeSignature(draft.timeSignature);
+        draft.steps = Array.from({ length: cnt }, (_, i) => draft.steps[i] || (i % 2 === 0 ? 'D' : 'U'));
+        draft.beats = defaultBeatsForTimeSignature(draft.timeSignature, cnt);
+        mount();
+      });
+
+      root.querySelectorAll('[data-rhythm-step-idx]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          syncFields();
+          const idx = Number(btn.dataset.rhythmStepIdx);
+          draft.steps[idx] = cycleRhythmStep(draft.steps[idx]);
+          mount();
+        });
+      });
+
+      root.querySelector('#rhythm-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        syncFields();
+        if (!draft.name.trim()) return;
+        const list = state.data.rhythms || [];
+        const idx = list.findIndex((r) => r.id === draft.id);
+        if (idx >= 0) list[idx] = { ...draft, name: draft.name.trim(), description: draft.description.trim() };
+        else list.push({ ...draft, name: draft.name.trim(), description: draft.description.trim(), isPreset: false });
+        state.data.rhythms = list;
+        await persist();
+        closeModal();
+        render();
+        showToast('Padrão rítmico salvo');
+      });
+    });
+  };
+
+  mount();
+}
+
+/**
+ * Modais de Repertório & Confirmação (preservados da V0.1.0)
  */
 function openRepertoireModal(existingRep = null) {
   const isEdit = Boolean(existingRep);
@@ -1495,14 +2988,7 @@ function openRepertoireModal(existingRep = null) {
         render();
         showToast('Repertório atualizado');
       } else {
-        const newRep = {
-          id: generateId('rep'),
-          name,
-          description,
-          songIds: [],
-          createdAt: now,
-          updatedAt: now
-        };
+        const newRep = { id: generateId('rep'), name, description, songIds: [], createdAt: now, updatedAt: now };
         state.data.repertoires.unshift(newRep);
         state.expandedRepIds.add(newRep.id);
         await persist();
@@ -1514,9 +3000,6 @@ function openRepertoireModal(existingRep = null) {
   });
 }
 
-/**
- * Modal Gerenciar Músicas de um Repertório
- */
 function openManageRepSongsModal(rep) {
   const selectedSet = new Set(rep.songIds);
   const allSongs = [...state.data.songs].sort((a, b) => a.title.localeCompare(b.title, 'pt-BR'));
@@ -1537,7 +3020,7 @@ function openManageRepSongsModal(rep) {
               <input type="checkbox" value="${escapeHtml(s.id)}" ${selectedSet.has(s.id) ? 'checked' : ''} />
               <div style="flex:1; min-width:0;">
                 <div style="font-size:14px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(s.title)}</div>
-                <div style="font-size:12px; color:var(--text-secondary);">${escapeHtml(s.artist)} • ${escapeHtml(s.key)}</div>
+                <div style="font-size:12px; color:var(--text-secondary);">${escapeHtml(s.artist)} • ${escapeHtml(s.preferredKey || s.key)}</div>
               </div>
             </label>
           `).join('')}
@@ -1551,7 +3034,6 @@ function openManageRepSongsModal(rep) {
   `, (root) => {
     root.querySelector('#btn-save-rep-songs').addEventListener('click', async () => {
       const checked = Array.from(root.querySelectorAll('input[type="checkbox"]:checked')).map((el) => el.value);
-      // Preserva a ordem existente das músicas que continuam no repertório
       const preserved = rep.songIds.filter((id) => checked.includes(id));
       const added = checked.filter((id) => !preserved.includes(id));
       rep.songIds = [...preserved, ...added];
@@ -1565,9 +3047,6 @@ function openManageRepSongsModal(rep) {
   });
 }
 
-/**
- * Modal Adicionar uma Música específica aos Repertórios
- */
 function openAddSongToRepModal(song) {
   const reps = state.data.repertoires;
   openModal(`
@@ -1602,9 +3081,7 @@ function openAddSongToRepModal(song) {
     </div>
   `, (root) => {
     const createBtn = root.querySelector('#btn-create-rep-from-song');
-    if (createBtn) {
-      createBtn.addEventListener('click', () => openRepertoireModal());
-    }
+    if (createBtn) createBtn.addEventListener('click', () => openRepertoireModal());
     const saveBtn = root.querySelector('#btn-confirm-song-reps');
     if (saveBtn) {
       saveBtn.addEventListener('click', async () => {
@@ -1627,9 +3104,6 @@ function openAddSongToRepModal(song) {
   });
 }
 
-/**
- * Modal de Confirmação Genérica
- */
 function openConfirmModal({ title, message, confirmLabel = 'Confirmar', danger = false, onConfirm }) {
   openModal(`
     <div class="modal-header">
@@ -1652,22 +3126,14 @@ function openConfirmModal({ title, message, confirmLabel = 'Confirmar', danger =
 }
 
 /**
- * Exportação e Restauração de Backup JSON
+ * Exportação e Restauração de Backup JSON Datado (AAAA-MM-DD-HHMMSS)
  */
 function exportBackupJSON() {
   const payload = buildBackupPayload(state.data);
   const json = JSON.stringify(payload, null, 2);
-  const blob = new Blob([json], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const dateTag = new Date().toISOString().slice(0, 10);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `boldup-cifras-backup-${dateTag}.json`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  showToast('Backup JSON exportado com sucesso');
+  const filename = formatBackupFilename(new Date());
+  downloadTextFile(json, filename, 'application/json');
+  showToast(`Backup salvo: ${filename}`);
 }
 
 function openRestoreBackupModal() {
@@ -1681,17 +3147,17 @@ function openRestoreBackupModal() {
     <div class="modal-body">
       <div class="form-grid">
         <div class="field">
-          <label class="field-label" for="backup-file-input">Selecione o arquivo .json de backup</label>
+          <label class="field-label" for="backup-file-input">Selecione o arquivo .json (V0.1.0 ou V0.2.0)</label>
           <input type="file" id="backup-file-input" class="input" accept=".json,application/json" />
         </div>
         <div id="backup-preview" style="display:none; padding:12px; border-radius:12px; background:var(--bg-surface); border:1px solid var(--border-subtle); font-size:13px;"></div>
         <div id="backup-error" style="display:none; color:var(--accent-chord); font-size:13px;"></div>
       </div>
     </div>
-    <div class="modal-footer" id="backup-footer">
+    <div class="modal-footer">
       <button type="button" class="btn btn-ghost" data-close-modal>Cancelar</button>
       <button type="button" class="btn btn-secondary" id="btn-backup-merge" disabled>Mesclar</button>
-      <button type="button" class="btn btn-primary" id="btn-backup-replace" disabled>Substituir tudo</button>
+      <button type="button" class="btn btn-danger" id="btn-backup-replace" disabled>Substituir tudo</button>
     </div>
   `, (root) => {
     const fileInput = root.querySelector('#backup-file-input');
@@ -1709,10 +3175,11 @@ function openRestoreBackupModal() {
         errorEl.style.display = 'none';
         previewEl.style.display = 'block';
         previewEl.innerHTML = `
-          <strong>Backup válido encontrado:</strong><br/>
+          <strong>Backup válido (V${escapeHtml(parsedBackup.version)} • esquema v${parsedBackup.schemaVersion}):</strong><br/>
           • ${parsedBackup.songs.length} músicas<br/>
-          • ${parsedBackup.repertoires.length} repertórios
-          ${parsedBackup.exportedAt ? `<br/>• Exportado em: ${escapeHtml(new Date(parsedBackup.exportedAt).toLocaleString('pt-BR'))}` : ''}
+          • ${parsedBackup.repertoires.length} repertórios<br/>
+          • ${parsedBackup.trash.length} na lixeira • ${parsedBackup.history.length} no histórico
+          ${parsedBackup.exportedAt ? `<br/>• Exportado em: ${escapeHtml(formatDateTimePT(parsedBackup.exportedAt))}` : ''}
         `;
         mergeBtn.disabled = false;
         replaceBtn.disabled = false;
@@ -1735,18 +3202,28 @@ function openRestoreBackupModal() {
       showToast('Backup mesclado com sucesso');
     });
 
-    replaceBtn.addEventListener('click', async () => {
+    replaceBtn.addEventListener('click', () => {
       if (!parsedBackup) return;
-      state.data = {
-        version: APP_VERSION,
-        songs: parsedBackup.songs,
-        repertoires: parsedBackup.repertoires,
-        settings: parsedBackup.settings || state.data.settings
-      };
-      await persist();
-      closeModal();
-      render();
-      showToast('Todos os dados foram restaurados');
+      openConfirmModal({
+        title: 'Confirmar substituição total',
+        message: `Isso substituirá todos os dados locais atuais pelas ${parsedBackup.songs.length} músicas e ${parsedBackup.repertoires.length} repertórios do arquivo de backup. Deseja continuar?`,
+        confirmLabel: 'Substituir tudo',
+        danger: true,
+        onConfirm: async () => {
+          state.data = await saveAppData({
+            version: APP_VERSION,
+            schemaVersion: SCHEMA_VERSION,
+            songs: parsedBackup.songs,
+            repertoires: parsedBackup.repertoires,
+            trash: parsedBackup.trash,
+            history: parsedBackup.history,
+            rhythms: parsedBackup.rhythms,
+            settings: parsedBackup.settings || state.data.settings
+          });
+          render();
+          showToast('Todos os dados foram restaurados');
+        }
+      });
     });
   });
 }
@@ -1755,24 +3232,41 @@ function openRestoreBackupModal() {
 // Delegação Global de Eventos
 // ============================================================================
 appEl.addEventListener('click', async (e) => {
-  // 1. Acorde clicável (na faixa ou dentro da cifra)
+  // 1. Acorde clicável
   const chordTarget = e.target.closest('[data-chord]');
   if (chordTarget) {
     e.stopPropagation();
-    openChordModal(chordTarget.dataset.chord);
+    const song = state.activeSongId ? getSongById(state.activeSongId) : null;
+    const tuningId = chordTarget.dataset.tuning || (song ? song.tuning : 'standard');
+    const customNotes = song ? song.customTuning : null;
+    openChordModal(chordTarget.dataset.chord, tuningId, customNotes);
     return;
   }
 
-  // 2. Navegação inferior
+  // 2. Navegação inferior (libera microfone ao sair das ferramentas)
   const tabTarget = e.target.closest('[data-tab]');
   if (tabTarget) {
+    if (state.activeTab === 'tools' && tabTarget.dataset.tab !== 'tools') {
+      stopTunerSafely();
+    }
     state.activeTab = tabTarget.dataset.tab;
     render();
     window.scrollTo({ top: 0, behavior: 'instant' });
     return;
   }
 
-  // 3. Filtros de biblioteca
+  // 3. Sub-abas de ferramentas musicais (libera microfone ao sair do afinador)
+  const toolTab = e.target.closest('[data-tool-tab]');
+  if (toolTab) {
+    if (state.activeTool === 'tuner' && toolTab.dataset.toolTab !== 'tuner') {
+      stopTunerSafely();
+    }
+    state.activeTool = toolTab.dataset.toolTab;
+    render();
+    return;
+  }
+
+  // 4. Filtros de biblioteca e tonalidade
   const songFilterEl = e.target.closest('[data-song-filter]');
   if (songFilterEl) {
     state.songFilter = songFilterEl.dataset.songFilter;
@@ -1780,7 +3274,66 @@ appEl.addEventListener('click', async (e) => {
     return;
   }
 
-  // 4. Categorias de acordes
+  const keyQualityEl = e.target.closest('[data-key-quality]');
+  if (keyQualityEl) {
+    state.keyFilterQuality = keyQualityEl.dataset.keyQuality;
+    state.keyFilterValue = '';
+    render();
+    return;
+  }
+
+  const keySourceEl = e.target.closest('[data-key-source]');
+  if (keySourceEl) {
+    state.keyFilterSource = keySourceEl.dataset.keySource;
+    render();
+    return;
+  }
+
+  const keyFilterEl = e.target.closest('[data-key-filter]');
+  if (keyFilterEl) {
+    state.keyFilterValue = keyFilterEl.dataset.keyFilter;
+    render();
+    return;
+  }
+
+  // 5. Modos de visualização na cifra
+  const viewModeEl = e.target.closest('[data-view-mode]');
+  if (viewModeEl) {
+    state.activeViewMode = viewModeEl.dataset.viewMode;
+    const song = getSongById(state.activeSongId);
+    if (song) {
+      song.viewMode = state.activeViewMode;
+      await persist();
+    }
+    render();
+    return;
+  }
+
+  // 6. Controles de Ferramentas (Afinador, Metrônomo, Acordes)
+  const tunerModeEl = e.target.closest('[data-tuner-mode]');
+  if (tunerModeEl) {
+    state.tunerMode = tunerModeEl.dataset.tunerMode;
+    tuner.configure({ mode: state.tunerMode });
+    render();
+    return;
+  }
+
+  const metroSigEl = e.target.closest('[data-metro-sig]');
+  if (metroSigEl) {
+    state.metroTimeSig = metroSigEl.dataset.metroSig;
+    metronome.configure({ timeSignature: state.metroTimeSig });
+    render();
+    return;
+  }
+
+  const metroSubEl = e.target.closest('[data-metro-sub]');
+  if (metroSubEl) {
+    state.metroSubdivision = Number(metroSubEl.dataset.metroSub);
+    metronome.configure({ subdivision: state.metroSubdivision });
+    render();
+    return;
+  }
+
   const chordCatEl = e.target.closest('[data-chord-cat]');
   if (chordCatEl) {
     state.chordCategory = chordCatEl.dataset.chordCat;
@@ -1788,7 +3341,7 @@ appEl.addEventListener('click', async (e) => {
     return;
   }
 
-  // 5. Configurações rápidas
+  // 7. Configurações rápidas
   const themeBtn = e.target.closest('[data-setting-theme]');
   if (themeBtn) {
     state.data.settings.theme = themeBtn.dataset.settingTheme;
@@ -1813,10 +3366,48 @@ appEl.addEventListener('click', async (e) => {
     return;
   }
 
-  // 6. Ações gerais
+  const chordColorBtn = e.target.closest('[data-setting-chord-color]');
+  if (chordColorBtn) {
+    state.data.settings.chordColor = chordColorBtn.dataset.settingChordColor;
+    await persist();
+    render();
+    return;
+  }
+
+  const lyricColorBtn = e.target.closest('[data-setting-lyric-color]');
+  if (lyricColorBtn) {
+    state.data.settings.lyricColor = lyricColorBtn.dataset.settingLyricColor;
+    await persist();
+    render();
+    return;
+  }
+
+  const stageMetaBtn = e.target.closest('[data-setting-stage-meta]');
+  if (stageMetaBtn) {
+    state.data.settings.stageShowMeta = stageMetaBtn.dataset.settingStageMeta === 'true';
+    await persist();
+    render();
+    return;
+  }
+
+  const stageNotesBtn = e.target.closest('[data-setting-stage-notes]');
+  if (stageNotesBtn) {
+    state.data.settings.stageShowNotes = stageNotesBtn.dataset.settingStageNotes === 'true';
+    await persist();
+    render();
+    return;
+  }
+
+  // 8. Ações gerais
   const actionEl = e.target.closest('[data-action]');
   if (!actionEl) return;
   const action = actionEl.dataset.action;
+
+  if (action === 'toggle-key-filter') {
+    state.keyFilterOpen = !state.keyFilterOpen;
+    render();
+    return;
+  }
 
   if (action === 'toggle-favorite') {
     e.stopPropagation();
@@ -1831,12 +3422,12 @@ appEl.addEventListener('click', async (e) => {
   }
 
   if (action === 'open-song') {
-    openSong(actionEl.dataset.id);
+    await openSong(actionEl.dataset.id);
     return;
   }
 
   if (action === 'open-song-in-rep') {
-    openSong(actionEl.dataset.songId, actionEl.dataset.repId);
+    await openSong(actionEl.dataset.songId, actionEl.dataset.repId);
     return;
   }
 
@@ -1856,59 +3447,83 @@ appEl.addEventListener('click', async (e) => {
     return;
   }
 
-  if (action === 'delete-song') {
+  if (action === 'open-song-menu') {
     const song = getSongById(actionEl.dataset.id);
-    if (!song) return;
-    openConfirmModal({
-      title: 'Excluir música',
-      message: `Deseja excluir permanentemente "${song.title}"? Ela também será removida dos repertórios.`,
-      confirmLabel: 'Excluir',
-      danger: true,
-      onConfirm: async () => {
-        state.data.songs = state.data.songs.filter((s) => s.id !== song.id);
-        for (const r of state.data.repertoires) {
-          r.songIds = r.songIds.filter((id) => id !== song.id);
-        }
-        await persist();
-        closeSong();
-        showToast('Música excluída');
-      }
-    });
+    if (song) openSongActionMenu(song);
+    return;
+  }
+
+  if (action === 'open-notes-modal') {
+    const song = getSongById(actionEl.dataset.id);
+    if (song) openNotesModal(song);
+    return;
+  }
+
+  if (action === 'open-pdf-modal') {
+    const song = getSongById(actionEl.dataset.id);
+    if (song) openPdfExportModal(song);
+    return;
+  }
+
+  if (action === 'open-share-modal') {
+    const song = getSongById(actionEl.dataset.id);
+    if (song) openShareModal(song);
+    return;
+  }
+
+  if (action === 'open-song-metronome') {
+    const song = getSongById(state.activeSongId);
+    if (song) openSongMetronomeModal(song);
     return;
   }
 
   if (action === 'clear-song-filters') {
     state.songSearch = '';
     state.songFilter = 'all';
+    state.keyFilterValue = '';
+    state.keyFilterQuality = 'all';
     render();
     return;
   }
 
+  if (action === 'clear-history') {
+    openConfirmModal({
+      title: 'Limpar histórico',
+      message: 'Deseja limpar o histórico local de músicas tocadas recentemente?',
+      confirmLabel: 'Limpar',
+      danger: true,
+      onConfirm: async () => {
+        state.data = clearSongHistory(state.data);
+        await persist();
+        render();
+        showToast('Histórico limpo');
+      }
+    });
+    return;
+  }
+
+  // Transposição
   if (action === 'transpose-up') {
-    state.transposeSteps = (state.transposeSteps + 1) % 12;
+    state.soundingOffset = (state.soundingOffset + 1) % 12;
     render();
     return;
   }
 
   if (action === 'transpose-down') {
-    state.transposeSteps = (state.transposeSteps - 1 + 12) % 12;
-    render();
-    return;
-  }
-
-  if (action === 'reset-transpose') {
-    state.transposeSteps = 0;
+    state.soundingOffset = (state.soundingOffset - 1 + 12) % 12;
     render();
     return;
   }
 
   if (action === 'open-key-picker') {
-    openKeyPickerModal();
+    openKeyAndCapoModal();
     return;
   }
 
-  if (action === 'font-inc') {
-    state.data.settings.fontSize = Math.min(28, state.data.settings.fontSize + 1);
+  // Fonte, espaçamentos e personalização
+  if (action === 'font-inc' || action === 'font-dec') {
+    const delta = action === 'font-inc' ? 1 : -1;
+    state.data.settings.fontSize = Math.max(12, Math.min(28, state.data.settings.fontSize + delta));
     await persist();
     applyThemeAndPrefs();
     const r = document.getElementById('font-size-readout');
@@ -1917,35 +3532,63 @@ appEl.addEventListener('click', async (e) => {
     return;
   }
 
-  if (action === 'font-dec') {
-    state.data.settings.fontSize = Math.max(12, state.data.settings.fontSize - 1);
+  if (action === 'lineheight-inc' || action === 'lineheight-dec') {
+    const delta = action === 'lineheight-inc' ? 0.08 : -0.08;
+    const cur = Number(state.data.settings.lineHeight || 1.52);
+    state.data.settings.lineHeight = +Math.max(1.2, Math.min(2.2, cur + delta)).toFixed(2);
     await persist();
-    applyThemeAndPrefs();
-    const r = document.getElementById('font-size-readout');
-    if (r) r.textContent = `${state.data.settings.fontSize}px`;
-    else render();
+    render();
     return;
   }
 
+  if (action === 'secspace-inc' || action === 'secspace-dec') {
+    const delta = action === 'secspace-inc' ? 2 : -2;
+    const cur = Number(state.data.settings.sectionSpacing ?? 16);
+    state.data.settings.sectionSpacing = Math.max(8, Math.min(32, cur + delta));
+    await persist();
+    render();
+    return;
+  }
+
+  if (action === 'reset-visual-prefs') {
+    state.data.settings = {
+      ...state.data.settings,
+      theme: DEFAULT_SETTINGS.theme,
+      fontSize: DEFAULT_SETTINGS.fontSize,
+      chordColor: DEFAULT_SETTINGS.chordColor,
+      lyricColor: DEFAULT_SETTINGS.lyricColor,
+      lineHeight: DEFAULT_SETTINGS.lineHeight,
+      sectionSpacing: DEFAULT_SETTINGS.sectionSpacing,
+      showChordStrip: DEFAULT_SETTINGS.showChordStrip
+    };
+    await persist();
+    render();
+    showToast('Configurações visuais da BoldUp restauradas');
+    return;
+  }
+
+  // Rolagem automática (salva individualmente na música)
   if (action === 'toggle-scroll') {
     toggleAutoScroll();
     return;
   }
 
-  if (action === 'speed-inc') {
-    state.data.settings.scrollSpeed = Math.min(5, +(state.data.settings.scrollSpeed + 0.5).toFixed(1));
+  if (action === 'speed-inc' || action === 'speed-dec') {
+    const delta = action === 'speed-inc' ? 0.5 : -0.5;
+    const song = getSongById(state.activeSongId);
+    const next = Math.max(0.5, Math.min(5, +(getEffectiveScrollSpeed(song) + delta).toFixed(1)));
+    if (song) {
+      song.scrollSpeed = next;
+      song.updatedAt = new Date().toISOString();
+    } else {
+      state.data.settings.scrollSpeed = next;
+    }
     await persist();
     render();
     return;
   }
 
-  if (action === 'speed-dec') {
-    state.data.settings.scrollSpeed = Math.max(0.5, +(state.data.settings.scrollSpeed - 0.5).toFixed(1));
-    await persist();
-    render();
-    return;
-  }
-
+  // Modo apresentação & navegação no setlist
   if (action === 'enter-stage') {
     enterStageMode();
     return;
@@ -1964,14 +3607,153 @@ appEl.addEventListener('click', async (e) => {
     const nextIdx = action === 'setlist-prev' ? idx - 1 : idx + 1;
     if (nextIdx >= 0 && nextIdx < validIds.length) {
       const wasStage = state.stageMode;
-      openSong(validIds[nextIdx], rep.id);
+      await openSong(validIds[nextIdx], rep.id);
       if (wasStage) enterStageMode();
     }
     return;
   }
 
+  // Afinador
+  if (action === 'toggle-tuner') {
+    await toggleTuner();
+    return;
+  }
+
+  if (action === 'tuner-a4-inc' || action === 'tuner-a4-dec' || action === 'tuner-a4-reset') {
+    const cur = state.data.settings.tunerA4 || 440;
+    state.data.settings.tunerA4 = action === 'tuner-a4-reset'
+      ? 440
+      : Math.max(415, Math.min(465, cur + (action === 'tuner-a4-inc' ? 1 : -1)));
+    tuner.configure({ a4Ref: state.data.settings.tunerA4 });
+    await persist();
+    render();
+    return;
+  }
+
+  if (action === 'tuner-lock-string') {
+    const idx = Number(actionEl.dataset.stringIdx);
+    state.tunerLockedString = state.tunerLockedString === idx ? null : idx;
+    tuner.configure({ lockedStringIndex: state.tunerLockedString });
+    render();
+    return;
+  }
+
+  // Metrônomo
+  if (action === 'toggle-metronome') {
+    await toggleMetronome();
+    return;
+  }
+
+  if (action === 'metro-bpm-step') {
+    state.metroBpm = Math.max(30, Math.min(300, state.metroBpm + Number(actionEl.dataset.delta)));
+    metronome.configure({ bpm: state.metroBpm });
+    render();
+    return;
+  }
+
+  if (action === 'metro-tap') {
+    const tapped = tapTempo.tap();
+    if (tapped) {
+      state.metroBpm = tapped;
+      metronome.configure({ bpm: tapped });
+      render();
+    } else {
+      showToast('Continue tocando no ritmo para detectar o BPM');
+    }
+    return;
+  }
+
+  // Batidas / Ritmos
+  if (action === 'open-rhythm-editor') {
+    const existing = actionEl.dataset.id ? getRhythmById(actionEl.dataset.id) : null;
+    openRhythmEditorModal(existing);
+    return;
+  }
+
+  if (action === 'delete-rhythm') {
+    const r = getRhythmById(actionEl.dataset.id);
+    if (!r) return;
+    openConfirmModal({
+      title: 'Excluir padrão rítmico',
+      message: `Excluir o padrão personalizado "${r.name}"?`,
+      confirmLabel: 'Excluir',
+      danger: true,
+      onConfirm: async () => {
+        state.data.rhythms = (state.data.rhythms || []).filter((item) => item.id !== r.id);
+        for (const s of state.data.songs) {
+          if (s.rhythmId === r.id) s.rhythmId = '';
+        }
+        await persist();
+        render();
+        showToast('Padrão rítmico excluído');
+      }
+    });
+    return;
+  }
+
+  if (action === 'load-rhythm-metronome') {
+    const r = getRhythmById(actionEl.dataset.id);
+    if (!r) return;
+    state.metroBpm = r.bpm;
+    state.metroTimeSig = r.timeSignature;
+    metronome.configure({ bpm: r.bpm, timeSignature: r.timeSignature });
+    state.activeTool = 'metronome';
+    render();
+    showToast(`Metrônomo configurado: ${r.bpm} BPM (${r.timeSignature})`);
+    return;
+  }
+
+  // Lixeira
+  if (action === 'restore-trash-song') {
+    const res = restoreSongFromTrash(state.data, actionEl.dataset.id);
+    if (res.restoredSong) {
+      state.data = res.data;
+      await persist();
+      render();
+      const repNote = res.restoredRepertoires > 0 ? ` e restaurada em ${res.restoredRepertoires} repertório(s)` : '';
+      showToast(`"${res.restoredSong.title}" restaurada${repNote}`);
+    }
+    return;
+  }
+
+  if (action === 'perm-delete-trash-song') {
+    const entry = (state.data.trash || []).find((t) => t.song?.id === actionEl.dataset.id);
+    if (!entry) return;
+    openConfirmModal({
+      title: 'Excluir permanentemente',
+      message: `Deseja excluir permanentemente "${entry.song.title}"? Esta ação não pode ser desfeita.`,
+      confirmLabel: 'Excluir para sempre',
+      danger: true,
+      onConfirm: async () => {
+        state.data = permanentlyDeleteFromTrash(state.data, entry.song.id);
+        await persist();
+        render();
+        showToast('Cifra excluída permanentemente');
+      }
+    });
+    return;
+  }
+
+  if (action === 'empty-trash') {
+    const count = (state.data.trash || []).length;
+    openConfirmModal({
+      title: 'Esvaziar lixeira',
+      message: `Deseja excluir permanentemente todas as ${count} cifras da lixeira? Esta ação não pode ser desfeita.`,
+      confirmLabel: 'Esvaziar lixeira',
+      danger: true,
+      onConfirm: async () => {
+        state.data = emptyTrash(state.data);
+        await persist();
+        render();
+        showToast('Lixeira esvaziada');
+      }
+    });
+    return;
+  }
+
+  // Acordes, Importação, Repertórios e Backup
   if (action === 'open-chord') {
-    openChordModal(actionEl.dataset.chord);
+    openChordModal(actionEl.dataset.chord, actionEl.dataset.tuning || 'standard');
     return;
   }
 
@@ -2021,7 +3803,7 @@ appEl.addEventListener('click', async (e) => {
     const rep = getRepertoireById(actionEl.dataset.id);
     if (rep && rep.songIds.length) {
       const firstValid = rep.songIds.find((id) => Boolean(getSongById(id)));
-      if (firstValid) openSong(firstValid, rep.id);
+      if (firstValid) await openSong(firstValid, rep.id);
     }
     return;
   }
@@ -2065,22 +3847,6 @@ appEl.addEventListener('click', async (e) => {
     return;
   }
 
-  if (action === 'copy-chordpro') {
-    const song = getSongById(actionEl.dataset.id);
-    if (!song) return;
-    const accMode = state.data.settings.accidentalMode;
-    const currentKey = transposeKey(song.key || 'C', state.transposeSteps, accMode);
-    const transposed = transposeContent(song.content, state.transposeSteps, currentKey, accMode);
-    const text = toChordPro({ ...song, key: currentKey, content: transposed });
-    try {
-      await navigator.clipboard.writeText(text);
-      showToast('Cifra copiada em formato ChordPro');
-    } catch {
-      showToast('Não foi possível acessar a área de transferência');
-    }
-    return;
-  }
-
   if (action === 'export-backup') {
     exportBackupJSON();
     return;
@@ -2095,11 +3861,22 @@ appEl.addEventListener('click', async (e) => {
     if (state.deferredInstallPrompt) {
       state.deferredInstallPrompt.prompt();
       const res = await state.deferredInstallPrompt.userChoice;
-      if (res && res.outcome === 'accepted') {
-        showToast('BoldUp Cifras instalado!');
-      }
+      if (res && res.outcome === 'accepted') showToast('BoldUp Cifras instalado!');
       state.deferredInstallPrompt = null;
       render();
+    }
+    return;
+  }
+
+  if (action === 'apply-sw-update') {
+    if (state.isEditingSong || state.stageMode) {
+      showToast('Conclua a edição ou saia do modo apresentação antes de atualizar.');
+      return;
+    }
+    if (state.swWaitingWorker) {
+      state.swWaitingWorker.postMessage({ type: 'SKIP_WAITING' });
+    } else {
+      window.location.reload();
     }
     return;
   }
@@ -2123,14 +3900,23 @@ appEl.addEventListener('click', async (e) => {
   }
 });
 
-// Atalhos de teclado úteis (Esc fecha modal ou sai do modo palco; Espaço pausa/retoma rolagem)
+// Atalhos e segurança de recursos de hardware
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    if (modalRoot.innerHTML) {
-      closeModal();
-    } else if (state.stageMode) {
-      exitStageMode();
-    }
+    if (modalRoot.innerHTML) closeModal();
+    else if (state.stageMode) exitStageMode();
+  }
+});
+
+window.addEventListener('pagehide', () => {
+  stopTunerSafely();
+  stopMetronomeSafely();
+  releaseWakeLock();
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    stopTunerSafely();
   }
 });
 
@@ -2158,13 +3944,42 @@ window.addEventListener('offline', () => {
 });
 
 // ============================================================================
-// Inicialização & Service Worker
+// Inicialização & Atualização Segura do Service Worker
 // ============================================================================
+let reloadingForSw = false;
+
 async function registerServiceWorker() {
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
     try {
-      await navigator.serviceWorker.register('./sw.js', { scope: './' });
+      const reg = await navigator.serviceWorker.register('./sw.js', { scope: './' });
       state.swRegistered = true;
+
+      const notifyWaiting = (worker) => {
+        state.swWaitingWorker = worker;
+        state.updateAvailable = true;
+        if (!state.isEditingSong && !state.stageMode) render();
+      };
+
+      if (reg.waiting && navigator.serviceWorker.controller) {
+        notifyWaiting(reg.waiting);
+      }
+
+      reg.addEventListener('updatefound', () => {
+        const installing = reg.installing;
+        if (!installing) return;
+        installing.addEventListener('statechange', () => {
+          if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+            notifyWaiting(installing);
+          }
+        });
+      });
+
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (reloadingForSw) return;
+        if (state.isEditingSong || state.stageMode) return;
+        reloadingForSw = true;
+        window.location.reload();
+      });
     } catch {
       state.swRegistered = false;
     }

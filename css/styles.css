@@ -1665,3 +1665,910 @@ body.stage-mode[data-theme="light"] .app-shell {
   clip: rect(0, 0, 0, 0);
   border: 0;
 }
+
+/* ==========================================================================
+   BoldUp Cifras V0.2.0 — Extensões de Interface, Ferramentas e Personalização
+   ========================================================================== */
+
+:root {
+  --sheet-line-height: 1.52;
+  --section-spacing: 16px;
+}
+
+/* Personalização visual da cifra preservando monoespaçada e contraste */
+.chord-sheet {
+  line-height: var(--sheet-line-height);
+  color: var(--user-lyric-color, var(--text-primary));
+}
+
+.sheet-line-chord,
+.sheet-line-chord .inline-chord,
+.sheet-line-mixed .inline-chord {
+  color: var(--user-chord-color, var(--accent-chord));
+}
+
+.sheet-line-lyric {
+  color: var(--user-lyric-color, var(--text-primary));
+}
+
+.sheet-line-section-wrap {
+  margin-top: var(--section-spacing);
+}
+
+.sheet-line-section-wrap:first-child {
+  margin-top: 0;
+}
+
+.sheet-line-mixed {
+  margin-top: var(--section-spacing);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  white-space: pre-wrap;
+}
+
+.sheet-line-mixed:first-child {
+  margin-top: 0;
+}
+
+.sheet-line-mixed .sheet-line-section {
+  margin: 0;
+}
+
+.sheet-line-mixed .mixed-chords-inline {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  white-space: pre;
+}
+
+.sheet-line-tab {
+  font-family: var(--font-mono);
+  font-size: calc(var(--chord-font-size) * 0.86);
+  line-height: 1.32;
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+  border-left: 2px solid var(--accent);
+  padding: 1px 8px;
+  white-space: pre;
+}
+
+/* Banner discreto de atualização segura do PWA */
+.update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--accent-border);
+  font-size: 13px;
+}
+
+.update-banner-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.update-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+/* Badges nos cards de música */
+.song-badges-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 3px;
+}
+
+.mini-badge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.mini-badge.is-accent {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-chord);
+}
+
+/* Painel de filtro por tonalidade na biblioteca */
+.key-filter-panel {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 12px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.key-filter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.key-filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.key-pill {
+  min-width: 38px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.key-pill.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #FFFFFF;
+}
+
+/* Bloco de anotações e batida na tela da cifra */
+.song-extra-strip {
+  margin: 10px 16px 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.song-extra-strip.is-notes {
+  border-left: 3px solid var(--accent);
+}
+
+.song-extra-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+}
+
+.song-notes-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+}
+
+/* Resumo de Capotraste no Modal */
+.capo-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.capo-stat {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 10px 8px;
+  text-align: center;
+}
+
+.capo-stat span {
+  display: block;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 3px;
+}
+
+.capo-stat strong {
+  font-family: var(--font-mono);
+  font-size: 17px;
+  color: var(--text-primary);
+}
+
+.capo-stat.is-highlight strong {
+  color: var(--accent-chord);
+}
+
+.capo-frets-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+}
+
+.capo-fret-btn {
+  height: 36px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.capo-fret-btn.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #FFFFFF;
+}
+
+/* Central de Ferramentas Musicais */
+.tool-subnav {
+  margin-bottom: 12px;
+}
+
+.tool-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  margin-bottom: 12px;
+}
+
+.tool-card.is-compact-card {
+  border: none;
+  padding: 4px 0 0;
+  margin-bottom: 0;
+  background: transparent;
+}
+
+.tool-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.tool-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+}
+
+.tool-subtitle {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.tool-controls-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+@media (max-width: 520px) {
+  .tool-controls-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.alert-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-medium);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+  margin-bottom: 12px;
+}
+
+.alert-box.is-danger {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--text-primary);
+}
+
+/* Afinador */
+.tuner-display {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 18px 14px;
+  text-align: center;
+  margin-bottom: 12px;
+  transition: border-color 0.18s ease;
+}
+
+.tuner-display.is-tuned {
+  border-color: var(--success);
+  box-shadow: 0 0 0 1px var(--success-soft);
+}
+
+.tuner-note {
+  font-family: var(--font-mono);
+  font-size: 46px;
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+  color: var(--text-primary);
+}
+
+.tuner-display.is-tuned .tuner-note {
+  color: var(--success);
+}
+
+.tuner-freq {
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.tuner-meter {
+  margin: 16px auto 12px;
+  max-width: 380px;
+}
+
+.tuner-meter-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+.tuner-meter-track {
+  position: relative;
+  height: 12px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-base);
+  border: 1px solid var(--border-medium);
+  overflow: visible;
+}
+
+.tuner-meter-center {
+  position: absolute;
+  left: 50%;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  background: var(--success);
+  transform: translateX(-50%);
+}
+
+.tuner-meter-needle {
+  position: absolute;
+  top: 50%;
+  width: 14px;
+  height: 20px;
+  border-radius: 5px;
+  background: var(--accent);
+  transform: translate(-50%, -50%);
+  transition: left 0.08s linear, background-color 0.15s ease;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.tuner-meter-needle.is-tuned {
+  background: var(--success);
+}
+
+.tuner-status {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text-secondary);
+}
+
+.tuner-status.is-tuned {
+  color: var(--success);
+}
+
+.tuner-status.is-low,
+.tuner-status.is-high {
+  color: var(--accent-chord);
+}
+
+.strings-bar {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.string-pill {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 8px 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.string-pill.is-locked {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.string-pill.is-matched {
+  border-color: var(--success);
+  box-shadow: 0 0 0 1px var(--success-soft);
+}
+
+.string-num {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.string-note {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.string-hz {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+
+.custom-tuning-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.custom-string-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.select-compact {
+  height: 36px;
+  padding: 0 8px;
+  font-size: 13px;
+}
+
+/* Metrônomo */
+.metro-pulse-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+
+.metro-dot {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  border: 2px solid var(--border-medium);
+  display: grid;
+  place-items: center;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-muted);
+  transition: transform 0.08s ease, background 0.08s ease, border-color 0.08s ease;
+}
+
+.metro-dot.is-first {
+  border-color: var(--accent-border);
+}
+
+.metro-dot.is-active {
+  background: var(--accent);
+  border-color: var(--accent-hover);
+  color: #FFFFFF;
+  transform: scale(1.14);
+  box-shadow: 0 0 18px rgba(229, 25, 43, 0.45);
+}
+
+.metro-bpm-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.metro-bpm-readout {
+  min-width: 96px;
+  text-align: center;
+}
+
+.metro-bpm-readout strong {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 36px;
+  line-height: 1;
+  color: var(--text-primary);
+}
+
+.metro-bpm-readout span {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+}
+
+.metro-options-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.toggle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.toggle-chip input {
+  accent-color: var(--accent);
+  width: 16px;
+  height: 16px;
+}
+
+/* Escalas & Campos Harmônicos */
+.theory-steps-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+  gap: 6px;
+  margin: 14px 0;
+}
+
+.theory-step-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 8px 6px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.theory-step-card.is-root {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.theory-degree {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.theory-note {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  color: var(--text-primary);
+}
+
+.theory-step-card.is-root .theory-note {
+  color: var(--accent-chord);
+}
+
+.theory-interval {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.fretboard-wrap {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 10px;
+  overflow-x: auto;
+}
+
+.fretboard-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+
+.root-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+
+.root-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  display: inline-block;
+}
+
+.fretboard-svg {
+  width: 100%;
+  min-width: 440px;
+  height: auto;
+  display: block;
+}
+
+.harmonic-table {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.harmonic-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.harmonic-row.is-root {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.harmonic-degree {
+  min-width: 44px;
+  display: flex;
+  flex-direction: column;
+}
+
+.harmonic-degree strong {
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.harmonic-degree span {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.harmonic-chords {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.harmonic-chords .is-tetrad {
+  opacity: 0.88;
+  font-size: 12px;
+}
+
+.harmonic-fn {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  text-align: right;
+}
+
+/* Batidas & Ritmos */
+.rhythm-legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-bottom: 12px;
+}
+
+.rhythm-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(32px, 1fr));
+  gap: 5px;
+}
+
+.rhythm-strip.is-compact {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 5px;
+}
+
+.rhythm-cell {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 6px 4px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 34px;
+}
+
+.rhythm-cell.is-interactive {
+  cursor: pointer;
+}
+
+.rhythm-cell.is-down .rhythm-arrow {
+  color: var(--accent-chord);
+}
+
+.rhythm-cell.is-up .rhythm-arrow {
+  color: var(--text-primary);
+}
+
+.rhythm-cell.is-mute .rhythm-arrow {
+  color: var(--text-secondary);
+}
+
+.rhythm-cell.is-rest .rhythm-arrow {
+  color: var(--text-muted);
+}
+
+.rhythm-arrow {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.1;
+}
+
+.rhythm-beat {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+/* Swatches de cor nos Ajustes */
+.color-swatches {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.color-swatch {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid var(--border-medium);
+  cursor: pointer;
+}
+
+.color-swatch.is-active {
+  border-color: var(--text-primary);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+/* Lixeira nos Ajustes */
+.trash-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.trash-item-row:last-child {
+  border-bottom: none;
+}
+
+/* Menu Contextual (Action Sheet) */
+.action-sheet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.action-sheet-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  text-align: left;
+  transition: background 0.14s ease;
+}
+
+.action-sheet-item:hover {
+  background: var(--bg-surface-hover);
+}
+
+.action-sheet-item.is-danger {
+  color: var(--accent-chord);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.action-sheet-sub {
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+/* Prévia de PDF no modal */
+.pdf-preview-frame {
+  width: 100%;
+  height: 260px;
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-md);
+  background: #FFFFFF;
+}
+
+/* Modo Apresentação — Melhorias Android safe-area & orientação horizontal */
+.stage-notes-banner {
+  margin: 8px 16px 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border-left: 3px solid var(--accent);
+  font-size: 13px;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+}
+
+@media (orientation: landscape) and (max-height: 520px) {
+  .stage-top-minimal {
+    padding: calc(var(--safe-top) + 4px) 16px 6px;
+  }
+  .stage-dock {
+    bottom: calc(var(--safe-bottom) + 8px);
+    padding: 4px 8px;
+  }
+}
+
