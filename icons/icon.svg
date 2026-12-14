@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#09090B"/>
+  <rect x="16" y="16" width="480" height="480" rx="96" stroke="#222229" stroke-width="4"/>
+  <!-- Guitar pick silhouette -->
+  <path d="M256 92C172 92 126 130 126 196C126 284 198 372 240 412C249 421 263 421 272 412C314 372 386 284 386 196C386 130 340 92 256 92Z" fill="#E5192B"/>
+  <!-- Minimalist fret & chord mark inside pick -->
+  <rect x="196" y="162" width="120" height="10" rx="5" fill="#FAFAFA"/>
+  <rect x="210" y="172" width="8" height="132" rx="4" fill="#FAFAFA" fill-opacity="0.9"/>
+  <rect x="252" y="172" width="8" height="156" rx="4" fill="#FAFAFA" fill-opacity="0.9"/>
+  <rect x="294" y="172" width="8" height="132" rx="4" fill="#FAFAFA" fill-opacity="0.9"/>
+  <!-- Fret lines -->
+  <rect x="204" y="216" width="104" height="5" rx="2.5" fill="#FAFAFA" fill-opacity="0.45"/>
+  <rect x="208" y="262" width="96" height="5" rx="2.5" fill="#FAFAFA" fill-opacity="0.45"/>
+  <!-- Chord finger dots -->
+  <circle cx="214" cy="196" r="14" fill="#09090B" stroke="#FAFAFA" stroke-width="6"/>
+  <circle cx="298" cy="240" r="14" fill="#09090B" stroke="#FAFAFA" stroke-width="6"/>
+  <circle cx="256" cy="286" r="14" fill="#FAFAFA"/>
+</svg>
